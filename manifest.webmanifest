@@ -1,0 +1,17 @@
+{
+  "name": "Guitar Maintenance Log II",
+  "short_name": "Guitar Log II",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#15191e",
+  "theme_color": "#15191e",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png"
+    }
+  ]
+}
