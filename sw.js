@@ -1,4 +1,4 @@
-const CACHE_NAME = 'guitar-log-ii-v3';
+const CACHE_NAME = 'guitar-log-ii-v4';
 const ASSETS = [
   './',
   './index.html',

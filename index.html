@@ -499,6 +499,7 @@
     <textarea id="jsonTextArea" rows="6"></textarea>
     <div class="modal-actions">
       <button class="danger" id="btnClearAll" style="margin-right:auto">全データ消去</button>
+      <button id="btnUndoRestore">復元前の状態に戻す</button>
       <button onclick="closeModal('jsonModal')">閉じる</button>
       <button class="primary" id="btnRestoreJson">このJSONで復元</button>
     </div>
@@ -509,7 +510,7 @@
 <div class="modal-backdrop" id="confirmModal">
   <div class="modal" style="max-width:400px">
     <h2 id="confirmTitle">確認</h2>
-    <p id="confirmMsg" style="font-size:14px;color:var(--sub);margin:0 0 12px"></p>
+    <p id="confirmMsg" style="white-space:pre-line;font-size:14px;color:var(--sub);margin:0 0 12px"></p>
     <div class="modal-actions">
       <button onclick="closeModal('confirmModal')">キャンセル</button>
       <button class="danger" id="btnConfirmOk">実行する</button>
@@ -611,25 +612,48 @@ function normalizeData(raw) {
   return { guitars, stocks, selectedGuitarId, products, scale, sessions, trackStart: raw.trackStart || '' };
 }
 
-let loadFailed = false;
+let loadFailed = false, brokenRaw = null;
+function tx(ja, en) { let l; try { l = localStorage.getItem('guitar-ledger-lang'); } catch (e) {} return l === 'en' ? en : ja; }
 function keepCopy(raw) { try { localStorage.setItem(STORAGE_KEY + '-broken', raw); } catch (e) {} }
+// 不正な項目を一覧にする（空なら正常）
+function problems(d) {
+  const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x), out = [];
+  if (!obj(d) || !Array.isArray(d.guitars) || !Array.isArray(d.stocks)) return [tx('全体の構造（guitars / stocks）が不正です', 'Invalid structure (guitars / stocks)')];
+  const check = (name, list, ok) => {
+    if (list === undefined) return;
+    if (!Array.isArray(list)) return out.push(tx(`${name}の形式が不正`, `${name}: wrong format`));
+    list.forEach((x, i) => { if (!obj(x) || !ok(x)) out.push(tx(`${name} ${i + 1}件目が不正`, `${name} #${i + 1} is invalid`)); });
+  };
+  check(tx('ギター', 'Guitar'), d.guitars, g => Array.isArray(g.logs));
+  d.guitars.forEach((g, i) => check(tx(`ギター${i + 1}の履歴`, `Guitar ${i + 1} record`), obj(g) && Array.isArray(g.logs) ? g.logs : undefined, () => true));
+  check(tx('弦在庫', 'Stock'), d.stocks, x => { const q = Number(x.qty ?? x.sets); return Number.isFinite(q) && q >= 0; });
+  check(tx('製品', 'Product'), d.products, x => !!x.id);
+  check(tx('演奏記録', 'Session'), d.sessions, x => !!x.guitarId && Number(x.start) > 0 && (x.end == null || Number(x.end) >= Number(x.start))
+    && (x.pauses === undefined || (Array.isArray(x.pauses) && x.pauses.every(p => obj(p) && Number(p.p) > 0 && (p.r == null || Number(p.r) >= Number(p.p))))));
+  return out;
+}
+const listText = a => a.slice(0, 6).join('\n') + (a.length > 6 ? tx(`\nほか${a.length - 6}件`, `\n+${a.length - 6} more`) : '');
+function showLoadError(found) {
+  const b = document.createElement('div');
+  b.id = 'loadError';
+  b.style.cssText = 'padding:12px;margin:8px;border:2px solid #e8705f;border-radius:8px;white-space:pre-line';
+  b.textContent = tx('保存データに問題があるため、読み込みと保存を停止しました。元のデータは変更していません。「JSON管理」から正常なバックアップを復元してください。', 'Saved data has problems. Loading and saving are stopped and the data is unchanged. Restore a good backup from JSON backup.') + (found.length ? '\n' + listText(found) : '');
+  document.body.prepend(b);
+}
 function load() {
-  let raw = null;
+  let raw = null, found = [];
   try {
     raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) return;
     const data = JSON.parse(raw);
-    if (!data || !Array.isArray(data.guitars)) throw new Error('invalid');
-    if (sanitize(data).damaged) keepCopy(raw);
+    found = problems(data);
+    if (found.length) throw new Error('invalid');
     state = normalizeData(data);
   } catch (e) {
     loadFailed = true;
+    brokenRaw = raw;
     if (raw) keepCopy(raw);
-    const b = document.createElement('div');
-    b.id = 'loadError';
-    b.style.cssText = 'padding:12px;margin:8px;border:2px solid #e8705f;border-radius:8px';
-    b.textContent = '保存データを読み込めませんでした。データを守るため保存を停止しています。一度終了して開き直すか、「JSON管理」からバックアップを復元してください。';
-    document.body.prepend(b);
+    showLoadError(found);
   }
 }
 // 壊れた項目だけを除き、正常な項目は残す
@@ -1146,18 +1170,23 @@ $('btnCopyExportText').onclick = async () => {
 };
 
 // JSON modal
+function backupText() {
+  // 読み込みに失敗している間は、元のデータをそのまま書き出せるようにする
+  if (loadFailed && brokenRaw !== null) return brokenRaw;
+  return JSON.stringify({ exportedAt: new Date().toISOString(), ...state }, null, 2);
+}
 function openJsonModal() {
-  $('jsonTextArea').value = JSON.stringify(state, null, 2);
+  $('jsonTextArea').value = backupText();
   openModal('jsonModal');
 }
 $('btnJsonMenu').onclick = openJsonModal;
 $('btnEmptyJson').onclick = openJsonModal;
 
 $('btnDownloadJson').onclick = () => {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const blob = new Blob([backupText()], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  const stamp = new Date().toLocaleDateString('sv-SE');
+  const stamp = new Date().toLocaleString('sv-SE').replace(' ', '_').replace(/:/g, '');
   a.download = `guitar-maintenance-backup-${stamp}.json`;
   a.click();
   toast('JSONを保存しました');
@@ -1165,7 +1194,7 @@ $('btnDownloadJson').onclick = () => {
 
 $('btnCopyJson').onclick = async () => {
   try {
-    await navigator.clipboard.writeText(JSON.stringify(state, null, 2));
+    await navigator.clipboard.writeText(backupText());
     toast('コピーしました');
   } catch (e) {
     $('jsonTextArea').select();
@@ -1178,20 +1207,56 @@ $('jsonFileInput').onchange = async (e) => {
   if (f) $('jsonTextArea').value = await f.text();
 };
 
-$('btnRestoreJson').onclick = () => {
+const PREV_KEY = STORAGE_KEY + '-before-restore';
+// 現在のデータを控え、保存できた場合だけ画面を切り替える
+function applyData(next) {
+  let old = null;
   try {
-    const parsed = JSON.parse($('jsonTextArea').value);
-    if (!parsed || !Array.isArray(parsed.guitars)) throw new Error('invalid');
-    state = normalizeData(parsed);
-    loadFailed = false;
-    $('loadError')?.remove();
-    save();
-    closeModal('jsonModal');
-    renderAll();
-    toast('復元しました');
+    old = localStorage.getItem(PREV_KEY);
+    const cur = localStorage.getItem(STORAGE_KEY) ?? JSON.stringify(state);
+    let empty = false;
+    try { const c = JSON.parse(cur); empty = Array.isArray(c.guitars) && !c.guitars.length; } catch (e) {}
+    if (!empty) localStorage.setItem(PREV_KEY, cur);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch (e) {
-    toast('JSONの形式が正しくありません');
+    try { if (old === null) localStorage.removeItem(PREV_KEY); else localStorage.setItem(PREV_KEY, old); } catch (e2) {}
+    toast(tx('保存できないため中止しました。今のデータは変わりません', 'Could not save. Your data is unchanged'));
+    return false;
   }
+  state = next;
+  loadFailed = false;
+  brokenRaw = null;
+  view = 'home';
+  $('loadError')?.remove();
+  renderAll();
+  return true;
+}
+function confirmReplace(text, title) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { return toast(tx('JSONが壊れているため中止しました', 'Broken JSON: cancelled')); }
+  const found = problems(data);
+  if (!found.length && !data.guitars.length) found.push(tx('ギターが0本です（全部消すには「全データ消去」）', 'No guitars (use Erase all data instead)'));
+  closeModal('jsonModal');
+  if (found.length) {
+    askConfirm(tx('中止しました（データは変わりません）', 'Cancelled (data unchanged)'), listText(found), () => {});
+    return;
+  }
+  const next = normalizeData(data), se = next.sessions, made = new Date(data.exportedAt || NaN);
+  const lines = [
+    tx('作成日時：', 'Created: ') + (isNaN(made) ? tx('不明', 'unknown') : made.toLocaleString('sv-SE')),
+    tx(`ギター ${next.guitars.length}本 / 弦在庫 ${next.stocks.length}件 / 製品 ${next.products.length}件`, `Guitars ${next.guitars.length} / Stock ${next.stocks.length} / Products ${next.products.length}`),
+    tx(`演奏記録 ${se.length}件`, `Sessions ${se.length}`),
+    se.some(x => !x.end) ? tx('注意：計測中の記録があります。当時の開始時刻から数え続けます。', 'Warning: a running session will keep counting from its start.') : tx('計測中の記録：なし', 'Running session: none'),
+    tx('今のデータはこの内容に置き換わります。', 'Current data will be replaced.')
+  ];
+  askConfirm(title, lines.join('\n'), () => { if (applyData(next)) toast(tx('復元しました', 'Restored')); });
+}
+$('btnRestoreJson').onclick = () => confirmReplace($('jsonTextArea').value, tx('復元の確認', 'Confirm restore'));
+$('btnUndoRestore').onclick = () => {
+  let text = null;
+  try { text = localStorage.getItem(PREV_KEY); } catch (e) {}
+  if (text === null) return toast(tx('復元前の控えはありません', 'No previous data'));
+  confirmReplace(text, tx('復元前の状態に戻す', 'Undo restore'));
 };
 
 $('btnClearAll').onclick = () => {
