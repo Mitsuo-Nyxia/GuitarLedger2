@@ -294,12 +294,19 @@
   .playbtns, .serow { display:flex; gap:8px; margin:8px 0; flex-wrap:wrap; align-items:center; }
   .playbtns button { flex:1; min-height:48px; }
   .serow span { flex:1; font-size:13px; }
+  .trend { display:flex; align-items:flex-end; gap:2px; margin:6px 0 12px; }
+  .trend div { flex:1; min-width:0; height:120px; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; }
+  .trend i { display:block; width:100%; max-height:100px; background:var(--gold); border-radius:3px 3px 0 0; }
+  .trend small { font-size:10px; height:14px; white-space:nowrap; color:var(--sub); }
+  .pie { width:140px; height:140px; border-radius:50%; margin:8px auto 12px; }
+  .hrow { margin:10px 0; } .hrow b, .hrow span { display:block; } .hrow i { display:block; height:8px; border-radius:4px; margin:4px 0; }
+  .stat-title { flex:1; text-align:center; } .stat-total { font-size:20px; font-weight:700; margin:6px 0; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>Guitar <span>Maintenance</span> Log II <small>PILOT</small></h1>
+    <h1>Guitar <span>Maintenance</span> Log II <small>PILOT 3</small></h1>
     <div class="toolbar">
       <button id="btnImportMemo">メモ帳インポート</button>
       <button id="btnExportText">テキスト出力</button>
@@ -1464,6 +1471,72 @@ for (const name of ['renderAll', 'renderGuitarArea']) {
 setInterval(() => { const a = activeSe(), t = document.querySelector('#playBar .live'); if (a && t) t.textContent = clock(playMs(a)); }, 1000);
 renderAll();
 save();
+</script>
+<script>
+let statMode = 'week', statBack = 0;
+const COLORS = ['#d4af37', '#5aa9e6', '#e8705f', '#6cc08b', '#b48ce0', '#e59f45', '#58c4c4', '#c9c9c9'];
+// 期間内の区切り（週間・月間は日ごと、年間は月ごと）
+function buckets(mode, back, today = new Date()) {
+  const y = today.getFullYear(), m = today.getMonth(), d = today.getDate();
+  if (mode === 'year') return Array.from({ length: 12 }, (_, i) => ({ from: +new Date(y - back, i, 1), to: +new Date(y - back, i + 1, 1), label: String(i + 1) }));
+  if (mode === 'month') {
+    const n = new Date(y, m - back + 1, 0).getDate();
+    return Array.from({ length: n }, (_, i) => ({ from: +new Date(y, m - back, i + 1), to: +new Date(y, m - back, i + 2), label: i % 5 ? '' : String(i + 1) }));
+  }
+  const mon = d - (today.getDay() + 6) % 7 - back * 7;
+  return Array.from({ length: 7 }, (_, i) => ({ from: +new Date(y, m, mon + i), to: +new Date(y, m, mon + i + 1), label: new Date(y, m, mon + i).getDate() + '' }));
+}
+const between = (se, from, to) => playMs(se, from) - playMs(se, to);
+function renderStats() {
+  let card = $('statCard');
+  if (!card) { card = el('section', '', 'card'); card.id = 'statCard'; $('homeList').after(card); }
+  card.style.display = view === 'home' && state.guitars.length ? '' : 'none';
+  const bs = buckets(statMode, statBack), from = bs[0].from, to = bs[bs.length - 1].to;
+  const sum = (list, a, b) => list.reduce((n, s) => n + between(s, a, b), 0);
+  const rows = state.guitars.map((g, i) => {
+    const mine = sessions().filter(s => s.guitarId === g.id);
+    return { name: g.name, color: COLORS[i % COLORS.length], mine, ms: sum(mine, from, to), all: mine.reduce((n, s) => n + playMs(s), 0) };
+  });
+  const all = rows.flatMap(r => r.mine), total = rows.reduce((n, r) => n + r.ms, 0);
+  const tabs = el('div', '', 'playbtns');
+  [['week', L('週間', 'Week')], ['month', L('月間', 'Month')], ['year', L('年間', 'Year')]].forEach(([k, t]) =>
+    tabs.append(button(t, () => { statMode = k; statBack = 0; renderStats(); }, k === statMode ? 'small primary' : 'small')));
+  const d = new Date(from), last = new Date(to - 1), md = x => `${x.getMonth() + 1}/${x.getDate()}`;
+  const title = statMode === 'year' ? `${d.getFullYear()}` : statMode === 'month' ? `${d.getFullYear()}/${d.getMonth() + 1}` : `${d.getFullYear()}/${md(d)} – ${md(last)}`;
+  const nav = el('div', '', 'playbtns');
+  const next = button('›', () => { statBack--; renderStats(); }); next.disabled = statBack === 0;
+  nav.append(button('‹', () => { statBack++; renderStats(); }), el('span', title, 'stat-title'), next);
+  const trend = el('div', '', 'trend'), values = bs.map(b => sum(all, b.from, b.to)), max = Math.max(...values, 1);
+  values.forEach((v, i) => {
+    const col = el('div'), bar = el('i');
+    bar.style.height = `${v / max * 100}%`;
+    col.title = `${new Date(bs[i].from).toLocaleDateString('sv-SE')} ${fmt(v)}`;
+    col.append(bar, el('small', bs[i].label));
+    trend.append(col);
+  });
+  card.replaceChildren(el('div', L('演奏時間の統計', 'Playing statistics'), 'section-title'), tabs, nav,
+    el('div', L('合計 ', 'Total ') + fmt(total), 'stat-total'),
+    el('div', L('推移（最大 ', 'Trend (max ') + fmt(Math.max(...values)) + L('）', ')'), 'stock-brand'), trend);
+  if (total > 0) {
+    let at = 0;
+    const pie = el('div', '', 'pie');
+    pie.style.background = `conic-gradient(${rows.filter(r => r.ms).map(r => `${r.color} ${at / total * 100}% ${(at += r.ms) / total * 100}%`).join(',')})`;
+    pie.setAttribute('role', 'img'); pie.setAttribute('aria-label', L('ギター別の使用割合', 'Share by guitar'));
+    card.append(pie);
+  }
+  const top = Math.max(...rows.map(r => r.ms), 1);
+  [...rows].sort((a, b) => b.ms - a.ms || b.all - a.all).forEach(r => {
+    const box = el('div', '', 'hrow'), bar = el('i');
+    bar.style.width = `${r.ms / top * 100}%`; bar.style.background = r.color;
+    box.append(el('b', r.name), bar, el('span', `${fmt(r.ms)}（${total ? Math.round(r.ms / total * 100) : 0}%）・${L('総累計', 'All time')} ${fmt(r.all)}`, 'stock-brand'));
+    card.append(box);
+  });
+}
+{
+  const orig = window.renderAll;
+  window.renderAll = (...args) => { orig(...args); renderStats(); };
+}
+renderStats();
 </script>
 <script>
 (() => {
