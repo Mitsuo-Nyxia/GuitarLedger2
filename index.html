@@ -286,6 +286,21 @@
   .guitar-card { display:block; width:100%; text-align:left; margin-top:8px; padding:12px; background:var(--panel-2); font-weight:400; font-size:13px; }
   .guitar-card b { display:block; font-size:15px; color:var(--gold); }
   .guitar-card span { display:block; }
+  .big .row, .big .stocks-grid { display:flex; flex-direction:column; }
+  .big .modal { max-height:75vh; overflow-y:auto; }
+  .stock-meta button { margin-top:4px; }
+  #playBar { position:sticky; top:0; z-index:5; border-color:var(--gold); }
+  #playBar .live { display:block; font-size:28px; color:var(--gold); }
+  .playbtns, .serow { display:flex; gap:8px; margin:8px 0; flex-wrap:wrap; align-items:center; }
+  .playbtns button { flex:1; min-height:48px; }
+  .serow span { flex:1; font-size:13px; }
+  .trend { display:flex; align-items:flex-end; gap:2px; margin:6px 0 12px; }
+  .trend div { flex:1; min-width:0; height:120px; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; }
+  .trend i { display:block; width:100%; max-height:100px; background:var(--gold); border-radius:3px 3px 0 0; }
+  .trend small { font-size:10px; height:14px; white-space:nowrap; color:var(--sub); }
+  .pie { width:140px; height:140px; border-radius:50%; margin:8px auto 12px; }
+  .hrow { margin:10px 0; } .hrow b, .hrow span { display:block; } .hrow i { display:block; height:8px; border-radius:4px; margin:4px 0; }
+  .stat-title { flex:1; text-align:center; } .stat-total { font-size:20px; font-weight:700; margin:6px 0; }
 </style>
 </head>
 <body>
@@ -299,6 +314,10 @@
     </div>
   </header>
 
+  <label class="field" for="langSel">言語 / Language</label>
+  <select id="langSel" style="margin-bottom:10px"><option value="ja">日本語</option><option value="en">English</option></select>
+  <label class="field" for="scaleSel">文字サイズ</label>
+  <select id="scaleSel" style="margin-bottom:10px"><option value="100">標準 100%</option><option value="105">少し大きく 105%</option><option value="110">大きく 110%</option><option value="115">さらに大きく 115%</option><option value="120">特大 120%</option><option value="125">最大 125%</option></select>
   <section class="card" id="stockSection" aria-label="弦の在庫">
     <div class="section-head">
       <span class="section-title">Stocks of Guitar Strings</span>
@@ -392,6 +411,8 @@
       <div>
         <label class="field" for="lDate">日付</label>
         <input id="lDate" type="date">
+        <label class="field" for="lTime">時刻（弦交換）</label>
+        <input id="lTime" type="time">
       </div>
       <div>
         <label class="field" for="lCat">カテゴリ</label>
@@ -435,22 +456,22 @@
 <!-- Stock Modal -->
 <div class="modal-backdrop" id="stockModal">
   <div class="modal">
-    <h2>弦の在庫を追加</h2>
-    <div class="row">
-      <div>
-        <label class="field" for="sGauge">ゲージ</label>
-        <input id="sGauge" placeholder="例: 09-46">
-      </div>
-      <div style="flex:2">
-        <label class="field" for="sBrand">ブランド / 商品名</label>
-        <input id="sBrand" placeholder="例: Elixir OPTIWEB">
-      </div>
-    </div>
-    <label class="field" for="sQty">セット数</label>
+    <h2>弦の商品と在庫</h2>
+    <label class="field" for="sMaker">メーカー名</label>
+    <input id="sMaker" placeholder="例: Elixir">
+    <label class="field" for="sBrand">商品名・シリーズ</label>
+    <input id="sBrand" placeholder="例: OPTIWEB">
+    <label class="field" for="sGauge">ゲージ</label>
+    <input id="sGauge" placeholder="例: 10-46">
+    <label class="field" for="sDays">交換目安日数</label>
+    <input id="sDays" type="number" min="1">
+    <label class="field" for="sHours">交換目安演奏時間（時間）</label>
+    <input id="sHours" type="number" min="1">
+    <label class="field" for="sQty">数量（セット）</label>
     <input id="sQty" type="number" min="0" value="1">
     <div class="modal-actions">
       <button onclick="closeModal('stockModal')">キャンセル</button>
-      <button class="primary" id="btnSaveStock">追加</button>
+      <button class="primary" id="btnSaveStock">保存</button>
     </div>
   </div>
 </div>
@@ -531,7 +552,7 @@ const CAT_META = {
   purchase: { label: '注文・入荷', cls: 'badge-sub' }
 };
 
-let state = {
+let state = { products: [], scale: 100,
   guitars: [],
   stocks: [],
   selectedGuitarId: null
@@ -570,7 +591,7 @@ $('btnConfirmOk').onclick = () => {
 };
 
 function normalizeData(raw) {
-  if (!raw || typeof raw !== 'object') return { guitars: [], stocks: [], selectedGuitarId: null };
+  if (!raw || typeof raw !== 'object') return { guitars: [], stocks: [], selectedGuitarId: null, products: [], scale: 100 };
   const guitars = Array.isArray(raw.guitars) ? raw.guitars.map((g, idx) => ({
     id: g.id || uid(),
     code: String(g.code ?? g.number ?? String(idx + 1).padStart(2, '0')).trim(),
@@ -596,10 +617,18 @@ function normalizeData(raw) {
   })) : [];
 
   guitars.sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  (raw.guitars || []).forEach(rg => (rg.logs || []).forEach(rl => {
+    const l = guitars.flatMap(g => g.logs).find(x => x.id === rl.id);
+    if (l) { if (rl.time) l.time = rl.time; if (rl.product) l.product = rl.product; }
+  }));
+  stocks.forEach((st, i) => { if (raw.stocks[i].productId) st.productId = raw.stocks[i].productId; });
+  const products = Array.isArray(raw.products) ? raw.products : [];
+  const scale = [100,105,110,115,120,125].includes(raw.scale) ? raw.scale : 100;
   const selectedGuitarId = guitars.some(g => g.id === raw.selectedGuitarId)
     ? raw.selectedGuitarId
     : (guitars[0]?.id || null);
-  return { guitars, stocks, selectedGuitarId };
+  const sessions = Array.isArray(raw.sessions) ? raw.sessions.filter(x => x && x.start).map(x => ({ ...x, pauses: x.pauses || [] })) : [];
+  return { guitars, stocks, selectedGuitarId, products, scale, sessions, trackStart: raw.trackStart || '' };
 }
 
 function load() {
@@ -638,11 +667,17 @@ function renderStocks() {
     grid.innerHTML = '<div style="font-size:13px;color:var(--sub)">登録された弦在庫はありません。</div>';
     return;
   }
-  grid.innerHTML = state.stocks.map(s => `
+  // メーカー名 → 商品名 → ゲージの昇順
+  const sortKey = s => { const p = productOf(s); return p ? [p.maker, p.name, p.gauge] : [...(s.brand.split(/\s+/)), '', ''].slice(0, 1).concat(s.brand.split(/\s+/).slice(1).join(' '), s.gauge); };
+  const cmp = (a, b) => { const x = sortKey(a), y = sortKey(b); for (let i = 0; i < 3; i++) { const c = String(x[i]).localeCompare(String(y[i]), 'ja', { numeric: true, sensitivity: 'base' }); if (c) return c; } return 0; };
+  grid.innerHTML = [...state.stocks].sort(cmp).map(s => `
     <div class="stock-item ${s.qty === 0 ? 'zero' : ''}">
       <div class="stock-meta">
-        <div class="stock-gauge">${escapeHtml(s.gauge)}</div>
-        <div class="stock-brand">${escapeHtml(s.brand || '—')}</div>
+        <div class="stock-gauge">${escapeHtml(sortKey(s)[0] || '—')}</div>
+        <div class="stock-brand">${escapeHtml(sortKey(s)[1] || '—')}</div>
+        <div class="stock-brand">${escapeHtml(sortKey(s)[2])}</div>
+        <button class="small" onclick="editProduct('${s.id}')">${productOf(s) ? `目安 ${productOf(s).days || '—'}日/${productOf(s).hours || '—'}h` : '商品設定（未確認）'}</button>
+        <button class="small" onclick="delStock('${s.id}')">削除</button>
       </div>
       <div class="stock-ctrl">
         <button class="small" onclick="adjStock('${s.id}', -1)" aria-label="減らす">−</button>
@@ -705,7 +740,7 @@ function renderGuitarArea() {
   const elapsed = lastStr ? daysSince(lastStr.date) : null;
   const elapsedBadge = elapsed === null
     ? '—'
-    : `${elapsed}日経過 ` + (elapsed >= 180 ? '<span class="badge badge-gold">交換目安</span>' : '');
+    : `${elapsed}日経過 ` + (elapsed >= 180 ? '<span class="badge badge-gold">長期経過</span>' : '');
 
   $('guitarStats').innerHTML = `
     <div class="stat"><div class="stat-label">フィニッシュ</div><div class="stat-val">${escapeHtml(g.finish || '—')}</div></div>
@@ -765,7 +800,8 @@ function renderGuitarList() {
     return `<button class="guitar-card" data-id="${g.id}">
       <b>${escapeHtml(g.code ? g.code + ' : ' : '')}${escapeHtml(g.name)}</b>
       <span>弦: ${escapeHtml(str ? str.strings : '記録なし')}</span>
-      ${days === null ? '' : `<span>交換から${days}日 ${days >= 180 ? '<span class="badge badge-gold" style="display:inline">交換目安</span>' : ''}</span>`}
+      ${days === null ? '' : `<span>交換から${days}日</span>`}
+      ${(() => { const t = norm(str?.strings), p = str?.product ? state.products.find(x => x.id === str.product.id) || str.product : state.products.find(x => t.includes(norm(x.name)) && t.includes(norm(x.gauge))); return p ? `<span>目安 ${p.hours || '—'}時間（参考 ${p.days || '—'}日${p.days && days >= p.days ? '・長期経過' : ''}）</span>` : ''; })()}
       ${clean ? `<span>最後のクリーニング ${clean.date.replace(/-/g, '/')}（${escapeHtml(clean.cleaning)}）</span>` : ''}
     </button>`;
   }).join('');
@@ -792,6 +828,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function renderAll() {
+  applyScale();
   renderStocks();
   renderGuitarArea();
   renderFilters();
@@ -883,6 +920,7 @@ $('btnAddLog').onclick = () => {
   $('logModalTitle').textContent = 'メンテナンス記録を追加';
   const today = new Date();
   $('lDate').value = today.toLocaleDateString('sv-SE');
+  $('lTime').value = today.toTimeString().slice(0, 5);
   $('lCat').value = 'string';
   $('lStrings').value = '';
   $('lClean').value = 'Full Cleaning';
@@ -903,6 +941,7 @@ window.openEditLog = (id) => {
   $('lStrings').value = l.strings || '';
   $('lClean').value = l.cleaning || '';
   $('lNote').value = l.note || '';
+  $('lTime').value = l.time || '';
   $('decStockWrap').style.display = 'none';
   openModal('logModal');
 };
@@ -914,10 +953,12 @@ $('btnSaveLog').onclick = () => {
     id: editingLogId || uid(),
     date: $('lDate').value,
     category: $('lCat').value,
+    time: $('lTime').value,
     strings: $('lStrings').value.trim(),
     cleaning: $('lClean').value,
     note: $('lNote').value.trim()
   };
+  snapshot(entry, g.logs.find(x => x.id === editingLogId));
   if (editingLogId) {
     const idx = g.logs.findIndex(x => x.id === editingLogId);
     if (idx >= 0) g.logs[idx] = entry;
@@ -950,24 +991,102 @@ window.deleteLog = (id) => {
   });
 };
 
-// Stock CRUD
-$('btnAddStock').onclick = () => {
-  $('sGauge').value = '';
-  $('sBrand').value = '';
-  $('sQty').value = '1';
+// 弦の商品マスターと在庫
+let editingStockId = null;
+const norm = t => String(t || '').trim().toLowerCase();
+const productOf = st => state.products.find(p => p.id === st.productId)
+  || state.products.find(p => norm(`${p.maker} ${p.name}`) === norm(st.brand) && norm(p.gauge) === norm(st.gauge));
+function openProduct(st) {
+  editingStockId = st ? st.id : null;
+  const p = st && productOf(st);
+  const words = (st?.brand || '').split(/\s+/);
+  const opti = /optiweb/i.test(st?.brand || '');
+  $('sMaker').value = p ? p.maker : words[0] || '';
+  $('sBrand').value = p ? p.name : words.slice(1).join(' ');
+  $('sGauge').value = p ? p.gauge : st?.gauge || '';
+  $('sDays').value = p ? p.days ?? '' : opti ? 180 : '';
+  $('sHours').value = p ? p.hours ?? '' : opti ? 100 : '';
+  $('sQty').value = st ? st.qty : 1;
+  syncPickers();
   openModal('stockModal');
-};
+}
+window.editProduct = id => openProduct(state.stocks.find(x => x.id === id));
+$('btnAddStock').onclick = () => openProduct(null);
 $('btnSaveStock').onclick = () => {
-  const gauge = $('sGauge').value.trim();
-  const brand = $('sBrand').value.trim();
-  const qty = Math.max(0, parseInt($('sQty').value, 10) || 0);
-  if (!gauge) return toast('ゲージを入力してください');
-  state.stocks.push({ id: uid(), gauge, brand, qty });
+  const maker = $('sMaker').value.trim(), name = $('sBrand').value.trim(), gauge = $('sGauge').value.trim();
+  if (!maker || !name || !gauge) return toast('メーカー・商品名・ゲージを入力してください');
+  const num = id => Number($(id).value) > 0 ? Number($(id).value) : null;
+  let st = state.stocks.find(x => x.id === editingStockId);
+  let p = (st && productOf(st)) || state.products.find(x => norm(x.maker) === norm(maker) && norm(x.name) === norm(name) && norm(x.gauge) === norm(gauge));
+  if (!p) { p = { id: uid() }; state.products.push(p); }
+  Object.assign(p, { maker, name, gauge, days: num('sDays'), hours: num('sHours') });
+  if (!st) { st = { id: uid() }; state.stocks.push(st); }
+  Object.assign(st, { gauge, brand: `${maker} ${name}`, qty: Math.max(0, parseInt($('sQty').value, 10) || 0), productId: p.id });
   save();
   closeModal('stockModal');
-  renderStocks();
-  toast('在庫を追加しました');
+  renderAll();
+  toast('保存しました');
 };
+window.delStock = id => {
+  const st = state.stocks.find(x => x.id === id);
+  if (!st) return;
+  askConfirm('弦を削除', `${st.brand} ${st.gauge} を在庫一覧から削除しますか？交換履歴は残ります。`, () => {
+    state.stocks = state.stocks.filter(x => x !== st);
+    // 履歴が参照していない商品情報は一緒に消す
+    const used = state.guitars.some(g => g.logs.some(l => l.product?.id === st.productId))
+      || state.stocks.some(x => x.productId === st.productId);
+    if (!used) state.products = state.products.filter(x => x.id !== st.productId);
+    save();
+    renderAll();
+    toast('削除しました');
+  });
+};
+// メーカー・シリーズ・ゲージのプルダウン
+const SERIES = {
+  'Elixir': ['OPTIWEB', 'NANOWEB', 'POLYWEB'],
+  "D'Addario": ['XL Nickel', 'NYXL', 'XT', 'XS'],
+  'Ernie Ball': ['Slinky', 'Paradigm', 'Cobalt Slinky', 'M-Steel Slinky'],
+  'DR': ['Tite-Fit', 'Pure Blues', 'HI-DEF NEON', 'Dragon Skin+'],
+  'GHS': ['Boomers', 'Nickel Rockers', 'Progressives']
+};
+const GAUGES = ['08-38', '09-42', '09-46', '09.5-44', '10-46', '10-52', '11-49', '12-52'];
+const OTHER = '__other';
+function picker(id, list) {
+  const input = $(id);
+  let sel = $(id + 'Sel');
+  if (!sel) { sel = document.createElement('select'); sel.id = id + 'Sel'; input.before(sel); }
+  sel.setAttribute('aria-label', input.previousElementSibling.previousElementSibling?.textContent || id);
+  sel.replaceChildren(new Option('選択してください', ''), ...list.map(v => new Option(v, v)), new Option('その他（手入力）', OTHER));
+  const hit = list.find(v => norm(v) === norm(input.value));
+  if (hit) input.value = hit;
+  sel.value = hit || (input.value ? OTHER : '');
+  input.style.display = sel.value === OTHER ? '' : 'none';
+  sel.onchange = () => {
+    input.value = sel.value === OTHER ? '' : sel.value;
+    input.style.display = sel.value === OTHER ? '' : 'none';
+    if (id === 'sMaker') { $('sBrand').value = ''; picker('sBrand', SERIES[input.value] || []); }
+    if (id !== 'sGauge' && /optiweb/i.test($('sBrand').value)) { $('sDays').value ||= 180; $('sHours').value ||= 100; }
+  };
+}
+function syncPickers() {
+  picker('sMaker', Object.keys(SERIES));
+  picker('sBrand', SERIES[$('sMaker').value] || []);
+  picker('sGauge', GAUGES);
+}
+// 交換当時の商品と目安を履歴に残す
+function snapshot(entry, old) {
+  if (entry.category !== 'string' || !entry.strings) return;
+  if (old?.product && old.strings === entry.strings) { entry.product = old.product; return; }
+  const text = norm(entry.strings);
+  const hits = state.products.filter(p => text.includes(norm(p.name)) && text.includes(norm(p.gauge)));
+  if (hits.length === 1) entry.product = { ...hits[0] };
+}
+function applyScale() {
+  document.body.style.zoom = state.scale / 100;
+  document.body.classList.toggle('big', state.scale >= 115);
+  $('scaleSel').value = state.scale;
+}
+$('scaleSel').onchange = e => { state.scale = Number(e.target.value); save(); applyScale(); };
 
 // Memo parser
 function parseMemoText(text) {
@@ -996,7 +1115,8 @@ function parseMemoText(text) {
   };
 
   for (const raw of lines) {
-    const line = raw.trim();
+    // メモ.appのMarkdown書き出しで付く記号を取り除く
+    const line = raw.trim().replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/\\([_+\-.#*])/g, '$1').replace(/\\$/, '').trim();
     if (!line) continue;
 
     if (/^Stocks of Guitar Strings/i.test(line)) {
@@ -1211,7 +1331,7 @@ $('btnRestoreJson').onclick = () => {
 
 $('btnClearAll').onclick = () => {
   askConfirm('全データ消去', '保存されているギター・履歴・在庫をすべて削除します。よろしいですか？', () => {
-    state = { guitars: [], stocks: [], selectedGuitarId: null };
+    state = { guitars: [], stocks: [], selectedGuitarId: null, products: [], scale: 100 };
     save();
     closeModal('jsonModal');
     renderAll();
@@ -1229,6 +1349,246 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
+</script>
+<script>
+const L = (ja, en) => { let l; try { l = localStorage.getItem('guitar-ledger-lang'); } catch (e) {} return l === 'en' ? en : ja; };
+const HOUR = 3600000;
+// from 以降の実演奏時間（一時停止を除く）
+function playMs(se, from = 0, now = Date.now()) {
+  const a = Math.max(se.start, from), b = se.end ?? now;
+  if (b <= a) return 0;
+  return b - a - (se.pauses || []).reduce((n, x) => n + Math.max(0, Math.min(x.r ?? b, b) - Math.max(x.p, a)), 0);
+}
+const sessions = () => (state.sessions ||= []);
+const activeSe = () => sessions().find(s => !s.end && state.guitars.some(g => g.id === s.guitarId));
+const paused = s => (s.pauses || []).some(x => !x.r);
+const fmt = ms => { const m = Math.floor(ms / 60000); return L(`${Math.floor(m / 60)}時間${m % 60}分`, `${Math.floor(m / 60)}h ${m % 60}m`); };
+const clock = ms => [ms / HOUR, ms / 60000 % 60, ms / 1000 % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':');
+const lastChange = g => g.logs.filter(l => l.category === 'string' && l.date)
+  .map(l => ({ l, at: new Date(`${l.date.replace(/\//g, '-')}T${l.time || '00:00'}`).getTime() || 0 }))
+  .sort((a, b) => b.at - a.at)[0];
+function stats(g) {
+  const mine = sessions().filter(s => s.guitarId === g.id), c = lastChange(g);
+  const t = norm(c?.l.strings), snap = c?.l.product;
+  const p = c && (snap ? state.products.find(x => x.id === snap.id) || snap : state.products.find(x => t.includes(norm(x.name)) && t.includes(norm(x.gauge))));
+  return { mine, c, p, total: mine.reduce((n, s) => n + playMs(s), 0), str: mine.reduce((n, s) => n + playMs(s, c?.at || 0), 0) };
+}
+function guideText({ p, str }) {
+  if (!p?.hours) return L('目安時間：未設定', 'No hour guide set');
+  const rest = p.hours * HOUR - str;
+  return rest > 0 ? L(`目安${p.hours}時間まで あと${fmt(rest)}`, `${fmt(rest)} left of ${p.hours}h`) : L(`交換目安（${p.hours}時間）に到達`, `Reached ${p.hours}h: replace`);
+}
+function commit() { save(); renderAll(); }
+function startPlay(gid) {
+  const a = activeSe();
+  const go = () => { sessions().push({ id: uid(), guitarId: gid, start: Date.now(), end: null, pauses: [] }); commit(); };
+  if (!a) return go();
+  askConfirm(L('演奏中のギターがあります', 'Another guitar is playing'), L('今の演奏を終了して、このギターを開始しますか？', 'End it and start this one?'), () => { stopPlay(a); go(); });
+}
+function togglePause(s) {
+  const open = s.pauses.find(x => !x.r);
+  if (open) open.r = Date.now(); else s.pauses.push({ p: Date.now(), r: null });
+  commit();
+}
+function stopPlay(s) {
+  const now = Date.now();
+  s.pauses.forEach(x => x.r ??= now);
+  s.end = now;
+  commit();
+}
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const button = (text, fn, cls = 'small') => { const b = el('button', text, cls); b.onclick = fn; return b; };
+const local = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+function editSession(s) {
+  let m = $('seModal');
+  if (!m) { m = el('div', '', 'modal-backdrop'); m.id = 'seModal'; document.body.append(m); }
+  const box = el('div', '', 'modal');
+  const field = (label, type, value) => { const i = el('input'); i.type = type; i.value = value; box.append(el('label', label, 'field'), i); return i; };
+  const end = s.end || Date.now(), rest = Math.round((end - s.start - playMs(s, 0, end)) / 60000);
+  box.append(el('h2', L('演奏記録の修正', 'Edit session')));
+  const a = field(L('開始', 'Start'), 'datetime-local', local(s.start));
+  const b = field(L('終了', 'End'), 'datetime-local', local(end));
+  const r = field(L('休憩（分）', 'Break (min)'), 'number', rest);
+  const row = el('div', '', 'modal-actions');
+  row.append(button(L('キャンセル', 'Cancel'), () => closeModal('seModal'), ''), button(L('保存', 'Save'), () => {
+    const same = a.value === local(s.start) && b.value === local(end) && Number(r.value) === rest;
+    if (same && s.end) return closeModal('seModal');
+    const from = new Date(a.value).getTime(), to = new Date(b.value).getTime(), off = Math.max(0, Number(r.value) || 0) * 60000;
+    if (!(to > from) || to > Date.now() + 60000 || off >= to - from) return toast(L('時刻を確認してください', 'Check the times'));
+    Object.assign(s, { start: from, end: to, pauses: off ? [{ p: to - off, r: to }] : [] });
+    closeModal('seModal'); commit();
+  }, 'primary'));
+  box.append(row); m.replaceChildren(box); openModal('seModal');
+}
+function renderPlay() {
+  state.trackStart ||= new Date().toLocaleDateString('sv-SE');
+  let bar = $('playBar');
+  if (!bar) { bar = el('section', '', 'card'); bar.id = 'playBar'; $('langSel').previousElementSibling.before(bar); }
+  let card = $('playCard');
+  if (!card) { card = el('section', '', 'card'); card.id = 'playCard'; $('btnBack').after(card); }
+  const a = activeSe(), ag = a && state.guitars.find(g => g.id === a.guitarId);
+  bar.style.display = a ? '' : 'none';
+  const controls = s => { const d = el('div', '', 'playbtns'); d.append(button(paused(s) ? L('再開', 'Resume') : L('一時停止', 'Pause'), () => togglePause(s)), button(L('終了', 'End'), () => stopPlay(s), 'primary')); return d; };
+  if (a) {
+    const time = el('b', clock(playMs(a)), 'live');
+    bar.replaceChildren(el('div', (paused(a) ? L('一時停止中：', 'Paused: ') : L('演奏中：', 'Playing: ')) + ag.name), time, controls(a));
+    if (Date.now() - a.start > 6 * HOUR) bar.append(el('div', L('終了し忘れていませんか？', 'Did you forget to end?')), button(L('時刻を直して終了', 'Fix time and end'), () => editSession(a)));
+  }
+  const g = currentGuitar();
+  card.style.display = g ? '' : 'none';
+  if (g) {
+    const st = stats(g);
+    card.replaceChildren(el('div', 'Playing Time', 'section-title'),
+      a && a.guitarId === g.id ? controls(a) : button(L('スタート', 'Start'), () => startPlay(g.id), 'primary'),
+      el('div', L('現在の弦：', 'Current strings: ') + fmt(st.str)), el('div', guideText(st)),
+      el('div', L('総累計：', 'Total: ') + fmt(st.total)),
+      el('div', L('記録開始日：', 'Tracking since: ') + state.trackStart, 'stock-brand'));
+    const list = el('details');
+    list.open = card.dataset.open === g.id;
+    list.ontoggle = () => card.dataset.open = list.open ? g.id : '';
+    list.append(el('summary', L('演奏記録', 'Sessions') + ` (${st.mine.filter(s => s.end).length})`));
+    st.mine.filter(s => s.end).sort((x, y) => y.start - x.start).forEach(s => {
+      const row = el('div', '', 'serow');
+      row.append(el('span', `${new Date(s.start).toLocaleString('sv-SE').slice(0, 16)}　${fmt(playMs(s))}`),
+        button(L('修正', 'Edit'), () => editSession(s)),
+        button(L('削除', 'Delete'), () => askConfirm(L('演奏記録を削除', 'Delete session'), L('この記録を削除しますか？', 'Delete this session?'), () => { state.sessions = sessions().filter(x => x !== s); commit(); })));
+      list.append(row);
+    });
+    card.append(list);
+  }
+  document.querySelectorAll('.guitar-card').forEach(c => {
+    const gg = state.guitars.find(x => x.id === c.dataset.id);
+    if (!gg) return;
+    c.querySelector('.playline')?.remove();
+    const st = stats(gg);
+    c.append(el('span', `${L('弦の演奏', 'Played')} ${fmt(st.str)}・${guideText(st)}`, 'playline'));
+  });
+}
+for (const name of ['renderAll', 'renderGuitarArea']) {
+  const orig = window[name];
+  window[name] = (...args) => { orig(...args); renderPlay(); };
+}
+setInterval(() => { const a = activeSe(), t = document.querySelector('#playBar .live'); if (a && t) t.textContent = clock(playMs(a)); }, 1000);
+renderAll();
+save();
+</script>
+<script>
+let statMode = 'week', statBack = 0;
+const COLORS = ['#d4af37', '#5aa9e6', '#e8705f', '#6cc08b', '#b48ce0', '#e59f45', '#58c4c4', '#c9c9c9'];
+// 期間内の区切り（週間・月間は日ごと、年間は月ごと）
+function buckets(mode, back, today = new Date()) {
+  const y = today.getFullYear(), m = today.getMonth(), d = today.getDate();
+  if (mode === 'year') return Array.from({ length: 12 }, (_, i) => ({ from: +new Date(y - back, i, 1), to: +new Date(y - back, i + 1, 1), label: String(i + 1) }));
+  if (mode === 'month') {
+    const n = new Date(y, m - back + 1, 0).getDate();
+    return Array.from({ length: n }, (_, i) => ({ from: +new Date(y, m - back, i + 1), to: +new Date(y, m - back, i + 2), label: i % 5 ? '' : String(i + 1) }));
+  }
+  const mon = d - (today.getDay() + 6) % 7 - back * 7;
+  return Array.from({ length: 7 }, (_, i) => ({ from: +new Date(y, m, mon + i), to: +new Date(y, m, mon + i + 1), label: new Date(y, m, mon + i).getDate() + '' }));
+}
+const between = (se, from, to) => playMs(se, from) - playMs(se, to);
+function renderStats() {
+  let card = $('statCard');
+  if (!card) { card = el('section', '', 'card'); card.id = 'statCard'; $('homeList').after(card); }
+  card.style.display = view === 'home' && state.guitars.length ? '' : 'none';
+  const bs = buckets(statMode, statBack), from = bs[0].from, to = bs[bs.length - 1].to;
+  const sum = (list, a, b) => list.reduce((n, s) => n + between(s, a, b), 0);
+  const rows = state.guitars.map((g, i) => {
+    const mine = sessions().filter(s => s.guitarId === g.id);
+    return { name: g.name, color: COLORS[i % COLORS.length], mine, ms: sum(mine, from, to), all: mine.reduce((n, s) => n + playMs(s), 0) };
+  });
+  const all = rows.flatMap(r => r.mine), total = rows.reduce((n, r) => n + r.ms, 0);
+  const tabs = el('div', '', 'playbtns');
+  [['week', L('週間', 'Week')], ['month', L('月間', 'Month')], ['year', L('年間', 'Year')]].forEach(([k, t]) =>
+    tabs.append(button(t, () => { statMode = k; statBack = 0; renderStats(); }, k === statMode ? 'small primary' : 'small')));
+  const d = new Date(from), last = new Date(to - 1), md = x => `${x.getMonth() + 1}/${x.getDate()}`;
+  const title = statMode === 'year' ? `${d.getFullYear()}` : statMode === 'month' ? `${d.getFullYear()}/${d.getMonth() + 1}` : `${d.getFullYear()}/${md(d)} – ${md(last)}`;
+  const nav = el('div', '', 'playbtns');
+  const next = button('›', () => { statBack--; renderStats(); }); next.disabled = statBack === 0;
+  nav.append(button('‹', () => { statBack++; renderStats(); }), el('span', title, 'stat-title'), next);
+  const trend = el('div', '', 'trend'), values = bs.map(b => sum(all, b.from, b.to)), max = Math.max(...values, 1);
+  values.forEach((v, i) => {
+    const col = el('div'), bar = el('i');
+    bar.style.height = `${v / max * 100}%`;
+    col.title = `${new Date(bs[i].from).toLocaleDateString('sv-SE')} ${fmt(v)}`;
+    col.append(bar, el('small', bs[i].label));
+    trend.append(col);
+  });
+  card.replaceChildren(el('div', L('演奏時間の統計', 'Playing statistics'), 'section-title'), tabs, nav,
+    el('div', L('合計 ', 'Total ') + fmt(total), 'stat-total'),
+    el('div', L('推移（最大 ', 'Trend (max ') + fmt(Math.max(...values)) + L('）', ')'), 'stock-brand'), trend);
+  if (total > 0) {
+    let at = 0;
+    const pie = el('div', '', 'pie');
+    pie.style.background = `conic-gradient(${rows.filter(r => r.ms).map(r => `${r.color} ${at / total * 100}% ${(at += r.ms) / total * 100}%`).join(',')})`;
+    pie.setAttribute('role', 'img'); pie.setAttribute('aria-label', L('ギター別の使用割合', 'Share by guitar'));
+    card.append(pie);
+  }
+  const top = Math.max(...rows.map(r => r.ms), 1);
+  [...rows].sort((a, b) => b.ms - a.ms || b.all - a.all).forEach(r => {
+    const box = el('div', '', 'hrow'), bar = el('i');
+    bar.style.width = `${r.ms / top * 100}%`; bar.style.background = r.color;
+    box.append(el('b', r.name), bar, el('span', `${fmt(r.ms)}（${total ? Math.round(r.ms / total * 100) : 0}%）・${L('総累計', 'All time')} ${fmt(r.all)}`, 'stock-brand'));
+    card.append(box);
+  });
+}
+{
+  const orig = window.renderAll;
+  window.renderAll = (...args) => { orig(...args); renderStats(); };
+}
+renderStats();
+</script>
+<script>
+(() => {
+  const D = {"メモ帳インポート": "Import memo", "テキスト出力": "Export text", "JSON管理": "JSON backup", "文字サイズ": "Text size", "標準 100%": "Standard 100%", "少し大きく 105%": "Slightly larger 105%", "大きく 110%": "Large 110%", "さらに大きく 115%": "Larger 115%", "特大 120%": "Extra large 120%", "最大 125%": "Maximum 125%", "弦の在庫": "String stock", "＋ 在庫追加": "+ Add stock", "まだギターが登録されていません": "No guitars yet", "公開用のクリーン状態です。最初のギターを追加するか、メモ帳テキスト／JSONバックアップから取り込んで開始してください。": "Add your first guitar, or import from memo text or a JSON backup.", "最初のギターを追加": "Add first guitar", "JSONインポート": "Import JSON", "＋ 追加": "+ Add", "‹ ホーム": "‹ Home", "ギターを選択": "Select guitar", "編集": "Edit", "削除": "Delete", "＋ 記録を追加": "+ Add record", "キーワード検索 (例: Elixir, PLEK, Full...)": "Search (e.g. Elixir, PLEK, Full...)", "ギターを追加": "Add guitar", "管理番号 (並び順)": "Number (sort order)", "例: 01": "e.g. 01", "モデル名": "Model", "例: Les Paul Standard": "e.g. Les Paul Standard", "カラー / フィニッシュ": "Color / Finish", "例: Unburst": "e.g. Unburst", "シリアル番号": "Serial number", "任意": "Optional", "備考": "Notes", "キャンセル": "Cancel", "保存": "Save", "メンテナンス記録": "Maintenance record", "日付": "Date", "時刻（弦交換）": "Time (string change)", "カテゴリ": "Category", "弦交換": "String change", "クリーニング": "Cleaning", "修理・調整 (PLEK等)": "Repair / setup (PLEK etc.)", "パーツ・電池交換": "Parts / battery", "トラブル・弦切れ": "Trouble / broken string", "注文・入荷": "Order / arrival", "使用弦": "Strings used", "例: Elixir OPTIWEB 10-46": "e.g. Elixir OPTIWEB 10-46", "なし": "None", "詳細メモ": "Details", "交換内容や気づいた点など": "What you changed or noticed", "一致する弦の在庫を 1 Set 減らす": "Deduct 1 set from matching stock", "弦の商品と在庫": "String product & stock", "メーカー名": "Maker", "例: Elixir": "e.g. Elixir", "商品名・シリーズ": "Series", "例: OPTIWEB": "e.g. OPTIWEB", "ゲージ": "Gauge", "例: 10-46": "e.g. 10-46", "交換目安日数": "Replace after (days)", "交換目安演奏時間（時間）": "Replace after (playing hours)", "数量（セット）": "Quantity (sets)", "メモ帳テキストインポート": "Import memo text", "普段のメモ形式（Stocks of Guitar Strings、01_モデル名、YYYY/MM/DD、+ Full Cleaning、Ordered on ... など）をそのまま貼り付けて取り込めます。": "Paste your usual memo format (Stocks of Guitar Strings, 01_Model, YYYY/MM/DD, + Full Cleaning, Ordered on ...).", "ここにメモを貼り付け...": "Paste memo here...", "閉じる": "Close", "解析プレビュー": "Preview", "取り込む": "Import", "メモ帳テキスト出力": "Export memo text", "コピー": "Copy", "JSON バックアップ / 復元": "JSON backup / restore", "JSONファイル保存": "Save JSON file", "JSONをコピー": "Copy JSON", "JSONファイルから復元": "Restore from JSON file", "またはJSONテキストを貼り付けて復元": "Or paste JSON text to restore", "全データ消去": "Erase all data", "このJSONで復元": "Restore this JSON", "確認": "Confirm", "実行する": "Proceed", "すべて": "All", "修理・調整": "Repair", "電池・パーツ": "Parts", "トラブル": "Trouble", "保存データの読み込みに失敗しました": "Could not load saved data", "保存できませんでした。JSONで書き出してください": "Could not save. Please export JSON", "登録された弦在庫はありません。": "No strings in stock.", "商品設定（未確認）": "Set up product", "交換目安": "Replacement due", "フィニッシュ": "Finish", "シリアル": "Serial", "現在の弦": "Current strings", "最終弦交換から": "Since last change", "該当する履歴がありません。": "No matching records.", "日付未設定": "No date", "記録なし": "No record", "ギター情報を編集": "Edit guitar", "モデル名を入力してください": "Enter a model name", "保存しました": "Saved", "ギターを削除": "Delete guitar", "削除しました": "Deleted", "メンテナンス記録を追加": "Add record", "メンテナンス記録を編集": "Edit record", "記録を削除": "Delete record", "このメンテナンス記録を削除しますか？": "Delete this record?", "メーカー・商品名・ゲージを入力してください": "Enter maker, series and gauge", "弦を削除": "Delete strings", "選択してください": "Select", "その他（手入力）": "Other (type)", "ファイルを読み込めませんでした": "Could not read file", "取り込める項目が見つかりません": "Nothing to import", "メモを取り込みました": "Memo imported", "コピーしました": "Copied", "選択してコピーしてください": "Select and copy", "JSONを保存しました": "JSON saved", "長押しでコピーしてください": "Long-press to copy", "復元しました": "Restored", "JSONの形式が正しくありません": "Invalid JSON", "保存されているギター・履歴・在庫をすべて削除します。よろしいですか？": "Delete all guitars, records and stock?", "全データを消去しました": "All data erased"};
+  const R = [
+    [/^弦: /, 'Strings: ', /記録なし/, 'No record'],
+    [/交換から(\d+)日/, '$1 days since change'],
+    [/(\d+)日経過/, '$1 days elapsed'],
+    [/目安 (\S+)時間（参考 (\S+)日(・長期経過)?）/, (m, h, d, o) => `Guide ${h} h (ref. ${d} days${o ? ', long overdue' : ''})`],
+    [/目安 (\S+)日\/(\S+)h/, 'Guide $1 d / $2 h'],
+    [/^最後のクリーニング /, 'Last cleaning '],
+    [/「(.*)」と全履歴を削除します。/, 'Delete "$1" and all its records.'],
+    [/(.*) を在庫一覧から削除しますか？交換履歴は残ります。/, 'Remove $1 from stock? Change history is kept.'],
+    [/(\d+)件のファイルを選択中/, '$1 files selected'],
+    [/解析結果: ギター (\d+)本 \/ 在庫 (\d+)件/, 'Found: $1 guitars / $2 stock items'],
+    [/在庫 (.*) を1セット減らしました/, 'Deducted 1 set of $1']
+  ];
+  let lang = 'ja';
+  try { lang = localStorage.getItem('guitar-ledger-lang') || 'ja'; } catch (e) {}
+  const tr = t => {
+    const k = t.trim();
+    if (!k) return t;
+    if (D[k]) return t.replace(k, () => D[k]);
+    let out = t;
+    for (const [a, b, c, d] of R) if (a.test(out)) { out = out.replace(a, b); if (c) out = out.replace(c, d); }
+    return out;
+  };
+  // 元の日本語を覚えておき、切り替えで戻せるようにする
+  function apply(obj, key, value, write) {
+    const mem = obj.__tr || (obj.__tr = {});
+    let m = mem[key];
+    if (!m || (value !== m.ja && value !== m.en)) m = mem[key] = { ja: value, en: tr(value) };
+    const next = lang === 'en' ? m.en : m.ja;
+    if (next !== value) write(next);
+  }
+  function run() {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) {
+      if (n.parentElement.closest('script, textarea, .log-note')) continue;
+      apply(n, 'text', n.nodeValue, v => n.nodeValue = v);
+    }
+    document.querySelectorAll('[placeholder], [aria-label]').forEach(el => ['placeholder', 'aria-label'].forEach(a => {
+      if (el.hasAttribute(a)) apply(el, a, el.getAttribute(a), v => el.setAttribute(a, v));
+    }));
+  }
+  const sel = document.getElementById('langSel');
+  sel.value = lang;
+  sel.onchange = () => { lang = sel.value; try { localStorage.setItem('guitar-ledger-lang', lang); } catch (e) {} document.documentElement.lang = lang; renderAll(); run(); };
+  new MutationObserver(run).observe(document.body, { childList: true, subtree: true, characterData: true });
+  document.documentElement.lang = lang;
+  run();
+})();
 </script>
 </body>
 </html>
