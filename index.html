@@ -404,6 +404,12 @@
         <input id="gSerial" placeholder="任意">
       </div>
     </div>
+    <div class="row">
+      <div><label class="field" for="gOrder">注文日</label><input id="gOrder" type="date"></div>
+      <div><label class="field" for="gArrival">到着日</label><input id="gArrival" type="date"></div>
+    </div>
+    <label class="field" for="gBuy">購入店・購入メモ</label>
+    <textarea id="gBuy" rows="2" placeholder="任意"></textarea>
     <label class="field" for="gNote">備考</label>
     <textarea id="gNote" rows="2" placeholder="任意"></textarea>
     <div class="modal-actions">
@@ -432,7 +438,7 @@
           <option value="repair">修理・調整 (PLEK等)</option>
           <option value="parts">パーツ・電池交換</option>
           <option value="trouble">トラブル・弦切れ</option>
-          <option value="purchase">注文・入荷</option>
+          
         </select>
       </div>
     </div>
@@ -543,7 +549,7 @@ const CAT_META = {
   repair: { label: '修理・調整', cls: 'badge-info' },
   parts: { label: '電池・パーツ', cls: 'badge-info' },
   trouble: { label: 'トラブル', cls: 'badge-danger' },
-  purchase: { label: '注文・入荷', cls: 'badge-sub' }
+  other: { label: 'その他', cls: 'badge-sub' }
 };
 
 let state = { products: [], scale: 100,
@@ -586,6 +592,39 @@ $('btnConfirmOk').onclick = () => {
   if (cb) cb();
 };
 
+// 旧「注文・入荷」記録を注文日・到着日・購入メモへ移す（在庫は動かさない）
+function migratePurchase(g) {
+  const old = g.logs.filter(l => l.category === 'purchase');
+  if (!old.length) return;
+  const found = { Ordered: new Set(), Arrived: new Set() }, items = [];
+  old.forEach(l => [l.strings, l.cleaning, l.note].join('\n').split('\n').map(t => t.trim()).filter(Boolean).forEach(text => {
+    const m = /^(Ordered|Arrived) on\s+(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/i.exec(text);
+    let key, date;
+    if (m) {
+      const [y, mo, d] = m.slice(2).map(Number), t = new Date(y, mo - 1, d);
+      if (t.getMonth() === mo - 1 && t.getDate() === d) {
+        key = /^o/i.test(m[1]) ? 'Ordered' : 'Arrived';
+        date = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        found[key].add(date);
+      }
+    }
+    items.push({ l, text, key, date });
+  }));
+  const used = {};
+  [['Ordered', 'orderDate'], ['Arrived', 'arrivalDate']].forEach(([k, f]) => {
+    const [v] = found[k];
+    if (found[k].size === 1 && (!g[f] || g[f] === v)) { g[f] = v; used[k] = true; }
+  });
+  const memo = [];
+  old.forEach(l => {
+    if (l.stockUse) { l.category = 'other'; return; } // 在庫の使用履歴がある記録は残す
+    const own = items.filter(x => x.l === l), day = String(l.date).replace(/\//g, '-');
+    if (!own.length && day) memo.push(`記録日 ${day.replace(/-/g, '/')}（内容なし）`);
+    own.filter(x => !used[x.key]).forEach(x => memo.push(`${day ? day.replace(/-/g, '/') + ' ' : ''}${x.text}`));
+  });
+  g.purchaseNote = [g.purchaseNote, ...memo].filter(Boolean).join('\n');
+  g.logs = g.logs.filter(l => l.category !== 'purchase');
+}
 function normalizeData(raw) {
   if (raw && typeof raw === 'object') raw = sanitize(raw).data;
   if (!raw || typeof raw !== 'object') return { guitars: [], stocks: [], selectedGuitarId: null, products: [], scale: 100 };
@@ -596,6 +635,9 @@ function normalizeData(raw) {
     finish: String(g.finish || '').trim(),
     serial: String(g.serial || '').trim(),
     note: String(g.note || '').trim(),
+    orderDate: String(g.orderDate || '').replace(/\//g, '-'),
+    arrivalDate: String(g.arrivalDate || '').replace(/\//g, '-'),
+    purchaseNote: String(g.purchaseNote || ''),
     logs: Array.isArray(g.logs) ? g.logs.map(l => ({
       id: l.id || uid(),
       date: l.date || '',
@@ -618,6 +660,7 @@ function normalizeData(raw) {
     const l = guitars.flatMap(g => g.logs).find(x => x.id === rl.id);
     if (l) { if (rl.time) l.time = rl.time; if (rl.product) l.product = rl.product; if (rl.stockUse) l.stockUse = rl.stockUse; }
   }));
+  guitars.forEach(migratePurchase);
   stocks.forEach((st, i) => { if (raw.stocks[i].productId) st.productId = raw.stocks[i].productId; });
   const products = Array.isArray(raw.products) ? raw.products : [];
   const scale = [100,105,110,115,120,125].includes(raw.scale) ? raw.scale : 100;
@@ -647,7 +690,7 @@ function problems(d) {
   check(tx('演奏記録', 'Session'), d.sessions, x => !!x.guitarId && Number(x.start) > 0 && (x.end == null || Number(x.end) >= Number(x.start))
     && (x.pauses === undefined || (Array.isArray(x.pauses) && x.pauses.every(p => obj(p) && Number(p.p) > 0 && (p.r == null || Number(p.r) >= Number(p.p))))));
   const idOk = v => v == null || /^[A-Za-z0-9_-]{1,64}$/.test(v), bad = m => out.push(m);
-  if (d.schemaVersion > 2) bad(tx('新しい版で作られたデータです', 'Made by a newer version'));
+  if (d.schemaVersion > 3) bad(tx('新しい版で作られたデータです', 'Made by a newer version'));
   const arr = a => (Array.isArray(a) ? a.filter(obj) : []);
   const logs = arr(d.guitars).flatMap(g => arr(g.logs));
   [arr(d.guitars), logs, arr(d.stocks), arr(d.products), arr(d.sessions)].forEach(list => {
@@ -670,6 +713,7 @@ function problems(d) {
     return t.getUTCMonth() === m[3] - 1 && t.getUTCDate() === +m[4];
   };
   if (!logs.every(l => realDate(l.date) && /^(([01]\d|2[0-3]):[0-5]\d)?$/.test(l.time || ''))) bad(tx('日付か時刻が不正です', 'Invalid date or time'));
+  if (!arr(d.guitars).every(g => realDate(g.orderDate) && realDate(g.arrivalDate))) bad(tx('注文日か到着日が不正です', 'Invalid order/arrival date'));
   // 交換目安：空欄・null・0以上の数値だけを許可（文字列は不可）
   const guide = v => v === undefined || v === null || v === '' || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
   if (![...arr(d.products), ...logs.map(l => l.product).filter(obj)].every(p => guide(p.days) && guide(p.hours))) bad(tx('交換目安の日数か時間が数値ではありません', 'Replacement guide must be numeric'));
@@ -692,6 +736,9 @@ function load() {
     const data = JSON.parse(raw);
     found = problems(data);
     if (found.length) throw new Error('invalid');
+    // 移行で記録が消える前に、元のデータを一度だけ控える（控えられなければ読み込みを止める）
+    if (data.guitars.some(g => g.logs.some(l => l?.category === 'purchase')) && !localStorage.getItem(STORAGE_KEY + '-before-stage3'))
+      localStorage.setItem(STORAGE_KEY + '-before-stage3', raw);
     state = normalizeData(data);
     lastSaved = raw;
   } catch (e) {
@@ -794,7 +841,7 @@ function escapeHtml(str) {
 }
 
 function renderFilters() {
-  $('filterBar').innerHTML = Object.entries(CAT_META).map(([key, meta]) => `
+  $('filterBar').innerHTML = Object.entries(CAT_META).filter(([k]) => k !== 'other').map(([key, meta]) => `
     <button class="filter-chip ${activeFilter === key ? 'active' : ''}" onclick="setFilter('${key}')">${meta.label}</button>
   `).join('');
 }
@@ -844,8 +891,7 @@ function renderLogs() {
   const g = currentGuitar();
   if (!g) return;
   const q = $('searchInput').value.trim().toLowerCase();
-  const items = [...g.logs]
-    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+  const items = newestFirst(g.logs)
     .filter(l => activeFilter === 'all' || l.category === activeFilter)
     .filter(l => {
       if (!q) return true;
@@ -876,6 +922,7 @@ function renderLogs() {
         </div>
         ${l.strings ? `<div class="log-title">${escapeHtml(l.strings)}</div>` : ''}
         ${l.note ? `<div class="log-note">${escapeHtml(l.note)}</div>` : ''}
+        ${window.logValue?.(g, l) || ''}
       </div>
     `;
   }).join('');
@@ -892,7 +939,7 @@ function renderGuitarList() {
       <span>弦: ${escapeHtml(str ? str.strings || '未記入' : '記録なし')}</span>
       ${days === null ? '' : `<span>交換から${days}日</span>`}
       ${(() => { const t = norm(str?.strings), p = str?.product ? state.products.find(x => x.id === str.product.id) || str.product : state.products.find(x => t.includes(norm(x.name)) && t.includes(norm(x.gauge))); return p ? `<span>目安 ${escapeHtml(String((p.hours ?? '') === '' ? '—' : p.hours))}時間（参考 ${escapeHtml(String((p.days ?? '') === '' ? '—' : p.days))}日${p.days && days >= p.days ? '・長期経過' : ''}）</span>` : ''; })()}
-      ${clean ? `<span>最後のクリーニング ${clean.date.replace(/-/g, '/')}（${escapeHtml(clean.cleaning)}）</span>` : ''}
+      ${window.lastMaint?.(g) || ''}
     </button>`;
   }).join('');
 }
@@ -933,7 +980,7 @@ function openAddGuitar() {
   $('gName').value = '';
   $('gFinish').value = '';
   $('gSerial').value = '';
-  $('gNote').value = '';
+  $('gNote').value = $('gOrder').value = $('gArrival').value = $('gBuy').value = '';
   openModal('guitarModal');
 }
 $('btnAddGuitar').onclick = openAddGuitar;
@@ -949,6 +996,9 @@ $('btnEditGuitar').onclick = () => {
   $('gFinish').value = g.finish;
   $('gSerial').value = g.serial;
   $('gNote').value = g.note;
+  $('gOrder').value = g.orderDate || '';
+  $('gArrival').value = g.arrivalDate || '';
+  $('gBuy').value = g.purchaseNote || '';
   openModal('guitarModal');
 };
 
@@ -956,6 +1006,10 @@ $('btnSaveGuitar').onclick = () => {
   const code = $('gCode').value.trim();
   const name = $('gName').value.trim();
   if (!name) return toast('モデル名を入力してください');
+  const orderDate = $('gOrder').value, arrivalDate = $('gArrival').value, purchaseNote = $('gBuy').value.trim();
+  const today = new Date().toLocaleDateString('sv-SE');
+  if (orderDate > today || arrivalDate > today) return toast(tx('注文日・到着日に未来の日付は保存できません', 'Future date'));
+  if (orderDate && arrivalDate && arrivalDate < orderDate) return toast(tx('到着日が注文日より前です', 'Arrival is before order date'));
   if (editingGuitarId) {
     const g = state.guitars.find(x => x.id === editingGuitarId);
     if (g) {
@@ -963,6 +1017,7 @@ $('btnSaveGuitar').onclick = () => {
       g.finish = $('gFinish').value.trim();
       g.serial = $('gSerial').value.trim();
       g.note = $('gNote').value.trim();
+      Object.assign(g, { orderDate, arrivalDate, purchaseNote });
     }
   } else {
     const g = {
@@ -970,6 +1025,7 @@ $('btnSaveGuitar').onclick = () => {
       finish: $('gFinish').value.trim(),
       serial: $('gSerial').value.trim(),
       note: $('gNote').value.trim(),
+      orderDate, arrivalDate, purchaseNote,
       logs: []
     };
     state.guitars.push(g);
@@ -1012,6 +1068,7 @@ $('btnAddLog').onclick = () => {
   const today = new Date();
   $('lDate').value = today.toLocaleDateString('sv-SE');
   $('lTime').value = today.toTimeString().slice(0, 5);
+  $('lCat').querySelector('[value=other]')?.remove();
   $('lCat').value = 'string';
   $('lStrings').value = '';
   $('lClean').value = 'Full Cleaning';
@@ -1028,6 +1085,8 @@ window.openEditLog = (id) => {
   editingLogId = id;
   $('logModalTitle').textContent = 'メンテナンス記録を編集';
   $('lDate').value = (l.date || '').replace(/\//g, '-');
+  $('lCat').querySelector('[value=other]')?.remove();
+  if (l.category === 'other') $('lCat').append(new Option('その他', 'other'));
   $('lCat').value = l.category || 'string';
   $('lStrings').value = l.strings || '';
   $('lClean').value = l.cleaning || '';
@@ -1037,6 +1096,11 @@ window.openEditLog = (id) => {
   openModal('logModal');
 };
 
+// 新しい順（同じ日で時刻なし同士は、配列の後ろが新しい）
+function newestFirst(logs) {
+  const key = l => String(l.date || '').replace(/\//g, '-') + (l.time || '');
+  return [...logs].reverse().sort((a, b) => key(b).localeCompare(key(a)));
+}
 const stringLogs = g => g.logs.filter(l => l.category === 'string' && l.date).reverse()
   .sort((a, b) => (b.date.replace(/\//g, '-') + (b.time || '')).localeCompare(a.date.replace(/\//g, '-') + (a.time || '')));
 function askStock(title, msg, hasReturn, cb) {
@@ -1234,6 +1298,9 @@ ${s.brand} ${s.qty} Set
     parts.push(`${g.code}_${g.name}`);
     if (g.finish) parts.push(g.finish);
     if (g.serial) parts.push(`Serial ${g.serial}`);
+    if (g.orderDate) parts.push(`Ordered on ${g.orderDate.replace(/-/g, '/')}`);
+    if (g.arrivalDate) parts.push(`Arrived on ${g.arrivalDate.replace(/-/g, '/')}`);
+    if (g.purchaseNote) parts.push(g.purchaseNote);
     parts.push('');
     const logs = [...g.logs].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     for (const l of logs) {
@@ -1262,7 +1329,7 @@ $('btnCopyExportText').onclick = async () => {
 function backupText() {
   // 読み込みに失敗している間は、元のデータをそのまま書き出せるようにする
   if (loadFailed && brokenRaw !== null) return brokenRaw;
-  return JSON.stringify({ schemaVersion: 2, exportedAt: new Date().toISOString(), ...state }, null, 2);
+  return JSON.stringify({ schemaVersion: 3, exportedAt: new Date().toISOString(), ...state }, null, 2);
 }
 function openJsonModal() {
   $('jsonTextArea').value = backupText();
@@ -1733,8 +1800,14 @@ function manualModal(guitarId, s) {
       commit();
     };
     closeModal('mnModal');
+    const long = () => {
     if (to - from <= 6 * HOUR) return write();
     askConfirm(L('6時間を超えています', 'Over 6 hours'), L(`演奏時間 ${fmt(to - from)} で保存しますか？`, `Save ${fmt(to - from)}?`), write);
+    };
+    const arrived = state.guitars.find(x => x.id === guitarId)?.arrivalDate;
+    if (arrived && from < new Date(arrived + 'T00:00').getTime())
+      return askConfirm(L('到着日より前です', 'Before arrival'), L(`到着日（${arrived.replace(/-/g, '/')}）より前の記録です。このまま保存しますか？`, `Before arrival (${arrived}). Save anyway?`), long);
+    long();
   }, 'primary'));
   box.append(el('div', L(`※休憩をはさんだ場合は2件に分けてください。${MANUAL_MIN.replace(/-/g, '/')}以降を登録できます。`, 'Enter breaks as separate sessions.'), 'stock-brand'), sum, msg, row);
   m.replaceChildren(box);
@@ -1756,7 +1829,7 @@ function manualModal(guitarId, s) {
 </script>
 <script>
 (() => {
-  const D = {"メモ帳インポート": "Import memo", "テキスト出力": "Export text", "JSON管理": "JSON backup", "文字サイズ": "Text size", "標準 100%": "Standard 100%", "少し大きく 105%": "Slightly larger 105%", "大きく 110%": "Large 110%", "さらに大きく 115%": "Larger 115%", "特大 120%": "Extra large 120%", "最大 125%": "Maximum 125%", "弦の在庫": "String stock", "＋ 在庫追加": "+ Add stock", "まだギターが登録されていません": "No guitars yet", "公開用のクリーン状態です。最初のギターを追加するか、JSONバックアップから取り込んで開始してください。": "Add your first guitar, or import from memo text or a JSON backup.", "最初のギターを追加": "Add first guitar", "JSONインポート": "Import JSON", "＋ 追加": "+ Add", "‹ ホーム": "‹ Home", "ギターを選択": "Select guitar", "編集": "Edit", "削除": "Delete", "＋ 記録を追加": "+ Add record", "キーワード検索 (例: Elixir, PLEK, Full...)": "Search (e.g. Elixir, PLEK, Full...)", "ギターを追加": "Add guitar", "管理番号 (並び順)": "Number (sort order)", "例: 01": "e.g. 01", "モデル名": "Model", "例: Les Paul Standard": "e.g. Les Paul Standard", "カラー / フィニッシュ": "Color / Finish", "例: Unburst": "e.g. Unburst", "シリアル番号": "Serial number", "任意": "Optional", "備考": "Notes", "キャンセル": "Cancel", "保存": "Save", "メンテナンス記録": "Maintenance record", "日付": "Date", "時刻（弦交換）": "Time (string change)", "カテゴリ": "Category", "弦交換": "String change", "クリーニング": "Cleaning", "修理・調整 (PLEK等)": "Repair / setup (PLEK etc.)", "パーツ・電池交換": "Parts / battery", "トラブル・弦切れ": "Trouble / broken string", "注文・入荷": "Order / arrival", "使用弦": "Strings used", "例: Elixir OPTIWEB 10-46": "e.g. Elixir OPTIWEB 10-46", "なし": "None", "詳細メモ": "Details", "交換内容や気づいた点など": "What you changed or noticed", "一致する弦の在庫を 1 Set 減らす": "Deduct 1 set from matching stock", "弦の商品と在庫": "String product & stock", "メーカー名": "Maker", "例: Elixir": "e.g. Elixir", "商品名・シリーズ": "Series", "例: OPTIWEB": "e.g. OPTIWEB", "ゲージ": "Gauge", "例: 10-46": "e.g. 10-46", "交換目安日数": "Replace after (days)", "交換目安演奏時間（時間）": "Replace after (playing hours)", "数量（セット）": "Quantity (sets)", "メモ帳テキストインポート": "Import memo text", "普段のメモ形式（Stocks of Guitar Strings、01_モデル名、YYYY/MM/DD、+ Full Cleaning、Ordered on ... など）をそのまま貼り付けて取り込めます。": "Paste your usual memo format (Stocks of Guitar Strings, 01_Model, YYYY/MM/DD, + Full Cleaning, Ordered on ...).", "ここにメモを貼り付け...": "Paste memo here...", "閉じる": "Close", "解析プレビュー": "Preview", "取り込む": "Import", "メモ帳テキスト出力": "Export memo text", "コピー": "Copy", "JSON バックアップ / 復元": "JSON backup / restore", "JSONファイル保存": "Save JSON file", "JSONをコピー": "Copy JSON", "JSONファイルから復元": "Restore from JSON file", "またはJSONテキストを貼り付けて復元": "Or paste JSON text to restore", "全データ消去": "Erase all data", "このJSONで復元": "Restore this JSON", "確認": "Confirm", "実行する": "Proceed", "すべて": "All", "修理・調整": "Repair", "電池・パーツ": "Parts", "トラブル": "Trouble", "保存データの読み込みに失敗しました": "Could not load saved data", "保存できませんでした。JSONで書き出してください": "Could not save. Please export JSON", "登録された弦在庫はありません。": "No strings in stock.", "商品設定（未確認）": "Set up product", "交換目安": "Replacement due", "フィニッシュ": "Finish", "シリアル": "Serial", "現在の弦": "Current strings", "最終弦交換から": "Since last change", "該当する履歴がありません。": "No matching records.", "日付未設定": "No date", "記録なし": "No record", "ギター情報を編集": "Edit guitar", "モデル名を入力してください": "Enter a model name", "保存しました": "Saved", "ギターを削除": "Delete guitar", "削除しました": "Deleted", "メンテナンス記録を追加": "Add record", "メンテナンス記録を編集": "Edit record", "記録を削除": "Delete record", "このメンテナンス記録を削除しますか？": "Delete this record?", "メーカー・商品名・ゲージを入力してください": "Enter maker, series and gauge", "弦を削除": "Delete strings", "選択してください": "Select", "その他（手入力）": "Other (type)", "ファイルを読み込めませんでした": "Could not read file", "取り込める項目が見つかりません": "Nothing to import", "メモを取り込みました": "Memo imported", "コピーしました": "Copied", "選択してコピーしてください": "Select and copy", "JSONを保存しました": "JSON saved", "長押しでコピーしてください": "Long-press to copy", "復元しました": "Restored", "JSONの形式が正しくありません": "Invalid JSON", "保存されているギター・履歴・在庫をすべて削除します。よろしいですか？": "Delete all guitars, records and stock?", "全データを消去しました": "All data erased"};
+  const D = {"注文日": "Order date", "到着日": "Arrival date", "購入店・購入メモ": "Shop / purchase memo", "その他": "Other", "メモ帳インポート": "Import memo", "テキスト出力": "Export text", "JSON管理": "JSON backup", "文字サイズ": "Text size", "標準 100%": "Standard 100%", "少し大きく 105%": "Slightly larger 105%", "大きく 110%": "Large 110%", "さらに大きく 115%": "Larger 115%", "特大 120%": "Extra large 120%", "最大 125%": "Maximum 125%", "弦の在庫": "String stock", "＋ 在庫追加": "+ Add stock", "まだギターが登録されていません": "No guitars yet", "公開用のクリーン状態です。最初のギターを追加するか、JSONバックアップから取り込んで開始してください。": "Add your first guitar, or import from memo text or a JSON backup.", "最初のギターを追加": "Add first guitar", "JSONインポート": "Import JSON", "＋ 追加": "+ Add", "‹ ホーム": "‹ Home", "ギターを選択": "Select guitar", "編集": "Edit", "削除": "Delete", "＋ 記録を追加": "+ Add record", "キーワード検索 (例: Elixir, PLEK, Full...)": "Search (e.g. Elixir, PLEK, Full...)", "ギターを追加": "Add guitar", "管理番号 (並び順)": "Number (sort order)", "例: 01": "e.g. 01", "モデル名": "Model", "例: Les Paul Standard": "e.g. Les Paul Standard", "カラー / フィニッシュ": "Color / Finish", "例: Unburst": "e.g. Unburst", "シリアル番号": "Serial number", "任意": "Optional", "備考": "Notes", "キャンセル": "Cancel", "保存": "Save", "メンテナンス記録": "Maintenance record", "日付": "Date", "時刻（弦交換）": "Time (string change)", "カテゴリ": "Category", "弦交換": "String change", "クリーニング": "Cleaning", "修理・調整 (PLEK等)": "Repair / setup (PLEK etc.)", "パーツ・電池交換": "Parts / battery", "トラブル・弦切れ": "Trouble / broken string", "注文・入荷": "Order / arrival", "使用弦": "Strings used", "例: Elixir OPTIWEB 10-46": "e.g. Elixir OPTIWEB 10-46", "なし": "None", "詳細メモ": "Details", "交換内容や気づいた点など": "What you changed or noticed", "一致する弦の在庫を 1 Set 減らす": "Deduct 1 set from matching stock", "弦の商品と在庫": "String product & stock", "メーカー名": "Maker", "例: Elixir": "e.g. Elixir", "商品名・シリーズ": "Series", "例: OPTIWEB": "e.g. OPTIWEB", "ゲージ": "Gauge", "例: 10-46": "e.g. 10-46", "交換目安日数": "Replace after (days)", "交換目安演奏時間（時間）": "Replace after (playing hours)", "数量（セット）": "Quantity (sets)", "メモ帳テキストインポート": "Import memo text", "普段のメモ形式（Stocks of Guitar Strings、01_モデル名、YYYY/MM/DD、+ Full Cleaning、Ordered on ... など）をそのまま貼り付けて取り込めます。": "Paste your usual memo format (Stocks of Guitar Strings, 01_Model, YYYY/MM/DD, + Full Cleaning, Ordered on ...).", "ここにメモを貼り付け...": "Paste memo here...", "閉じる": "Close", "解析プレビュー": "Preview", "取り込む": "Import", "メモ帳テキスト出力": "Export memo text", "コピー": "Copy", "JSON バックアップ / 復元": "JSON backup / restore", "JSONファイル保存": "Save JSON file", "JSONをコピー": "Copy JSON", "JSONファイルから復元": "Restore from JSON file", "またはJSONテキストを貼り付けて復元": "Or paste JSON text to restore", "全データ消去": "Erase all data", "このJSONで復元": "Restore this JSON", "確認": "Confirm", "実行する": "Proceed", "すべて": "All", "修理・調整": "Repair", "電池・パーツ": "Parts", "トラブル": "Trouble", "保存データの読み込みに失敗しました": "Could not load saved data", "保存できませんでした。JSONで書き出してください": "Could not save. Please export JSON", "登録された弦在庫はありません。": "No strings in stock.", "商品設定（未確認）": "Set up product", "交換目安": "Replacement due", "フィニッシュ": "Finish", "シリアル": "Serial", "現在の弦": "Current strings", "最終弦交換から": "Since last change", "該当する履歴がありません。": "No matching records.", "日付未設定": "No date", "記録なし": "No record", "ギター情報を編集": "Edit guitar", "モデル名を入力してください": "Enter a model name", "保存しました": "Saved", "ギターを削除": "Delete guitar", "削除しました": "Deleted", "メンテナンス記録を追加": "Add record", "メンテナンス記録を編集": "Edit record", "記録を削除": "Delete record", "このメンテナンス記録を削除しますか？": "Delete this record?", "メーカー・商品名・ゲージを入力してください": "Enter maker, series and gauge", "弦を削除": "Delete strings", "選択してください": "Select", "その他（手入力）": "Other (type)", "ファイルを読み込めませんでした": "Could not read file", "取り込める項目が見つかりません": "Nothing to import", "メモを取り込みました": "Memo imported", "コピーしました": "Copied", "選択してコピーしてください": "Select and copy", "JSONを保存しました": "JSON saved", "長押しでコピーしてください": "Long-press to copy", "復元しました": "Restored", "JSONの形式が正しくありません": "Invalid JSON", "保存されているギター・履歴・在庫をすべて削除します。よろしいですか？": "Delete all guitars, records and stock?", "全データを消去しました": "All data erased"};
   const R = [
     [/^弦: /, 'Strings: ', /記録なし/, 'No record'],
     [/交換から(\d+)日/, '$1 days since change'],
@@ -1805,6 +1878,75 @@ function manualModal(guitarId, s) {
   document.documentElement.lang = lang;
   run();
 })();
+</script>
+<script>
+// 第3段階：値は保存せず、表示のたびに計算する
+{
+  const slash = d => d.replace(/\//g, '-').replace(/-/g, '/');
+  const iso = d => d.replace(/\//g, '-');
+  const dayNo = d => Date.parse(iso(d) + 'T00:00Z') / 86400000;
+  const today = () => new Date().toLocaleDateString('sv-SE');
+  const days = (a, b) => L(`${dayNo(b) - dayNo(a)}日`, `${dayNo(b) - dayNo(a)}d`);
+  const own = g => sessions().filter(x => x.guitarId === g.id);
+  const firstDay = list => list.length ? new Date(Math.min(...list.map(x => x.start))).toLocaleDateString('sv-SE') : '';
+  const midnight = d => new Date(iso(d) + 'T00:00').getTime();
+  // 弦の開始と終了（時刻なしの交換日は、旧弦にも新弦にも入れない）
+  const begins = l => { if (l.time) return new Date(`${iso(l.date)}T${l.time}`).getTime(); const t = new Date(midnight(l.date)); t.setDate(t.getDate() + 1); return t.getTime(); };
+  const ends = l => l.time ? begins(l) : midnight(l.date);
+  const between2 = (g, from, to) => own(g).reduce((n, x) => n + Math.max(0, playMs(x, from) - playMs(x, Math.max(from, to))), 0);
+  const partial = l => { const t = firstDay(sessions()); return !l || !t || iso(l.date) < t; };
+  const mark = yes => yes ? L('（記録開始後のみ）', ' (since tracking)') : '';
+  const unknown = L('（交換日の演奏は時刻不明のため未集計）', ' (change-day play not counted: time unknown)');
+  const line = text => `<div class="stock-brand" style="white-space:normal">${escapeHtml(text)}</div>`;
+  const maint = g => newestFirst(g.logs.filter(l => l.date && l.category !== 'other'));
+
+  window.logValue = (g, l) => {
+    if (!l.date || l.category === 'other') return '';
+    const strings = stringLogs(g);
+    if (l.category === 'string') {
+      const prev = strings[strings.indexOf(l) + 1];
+      const time = between2(g, prev ? begins(prev) : 0, ends(l));
+      return line(L('交換前の弦：演奏 ', 'Previous strings: played ') + fmt(time) + mark(partial(prev)) + L('・経過 ', ', age ') + (prev ? days(prev.date, l.date) : L('不明', 'unknown')) + (!l.time || (prev && !prev.time) ? unknown : ''));
+    }
+    const all = maint(g);
+    if (all[0] !== l) return line(L('次のメンテナンスに引き継ぎ', 'Carried to next maintenance'));
+    const str = all.slice(1).find(x => x.category === 'string');
+    const to = l.time ? begins(l) : midnight(l.date);
+    const time = between2(g, str ? begins(str) : 0, to);
+    return line(L('実施時点の弦：演奏 ', 'Strings at this time: played ') + fmt(time) + mark(partial(str)) + L('・交換後 ', ', age ') + (str ? days(str.date, l.date) : L('不明', 'unknown'))
+      + (l.time ? '' : L('（当日分は含まない）', ' (excluding that day)')) + (str && !str.time ? unknown : ''));
+  };
+  window.lastMaint = g => {
+    const l = maint(g)[0];
+    const text = l ? `${CAT_META[l.category]?.label || ''} ${slash(l.date)}${l.time ? ' ' + l.time : ''} ${l.note || l.cleaning || l.strings || ''}` : L('記録なし', 'none');
+    return `<span>${L('最終メンテナンス', 'Last maintenance')}: ${escapeHtml(text)}</span>`;
+  };
+  function metrics() {
+    const g = currentGuitar();
+    if (!g) return;
+    const str = stringLogs(g)[0], now = today();
+    const stat = (label, value, note) => `<div class="stat"><div class="stat-label">${escapeHtml(label)}</div><div class="stat-val">${escapeHtml(value)}</div>${note ? line(note) : ''}</div>`;
+    $('guitarStats').innerHTML =
+      stat(L('入手後経過日数', 'Owned for'), g.arrivalDate ? days(g.arrivalDate, now) : '—', g.arrivalDate ? '' : L('到着日が未入力', 'No arrival date'))
+      + stat(L('累計演奏時間（アプリ記録）', 'Total played'), fmt(own(g).reduce((n, x) => n + playMs(x), 0)), L('記録開始日：', 'Since: ') + (firstDay(own(g)) ? slash(firstDay(own(g))) : L('記録なし', 'none')))
+      + stat(L('弦交換後の経過日数', 'String age'), str ? days(str.date, now) : '—', str && dayNo(now) - dayNo(str.date) >= 180 ? L('長期経過', 'Long overdue') : '')
+      + stat(L('弦交換後の演奏時間', 'Played on strings'), str ? fmt(between2(g, begins(str), Date.now())) + mark(partial(str)) : '—', str && !str.time ? unknown : '')
+      + stat(L('現在の弦', 'Current strings'), str ? str.strings || L('未記入', 'blank') : '—')
+      + stat(L('フィニッシュ', 'Finish'), g.finish || '—') + stat(L('シリアル', 'Serial'), g.serial || '—')
+      + stat(L('注文日', 'Ordered'), g.orderDate ? slash(g.orderDate) : '—') + stat(L('到着日', 'Arrived'), g.arrivalDate ? slash(g.arrivalDate) : '—')
+      + (g.purchaseNote ? `<div class="stat" style="grid-column:1/-1"><div class="stat-label">${L('購入店・購入メモ', 'Purchase memo')}</div><div class="log-note">${escapeHtml(g.purchaseNote)}</div></div>` : '');
+    // 演奏カードの記録開始日も、このギターの最初の記録にする
+    const old = [...document.querySelectorAll('#playCard > .stock-brand')].find(n => /記録開始日|Tracking since/.test(n.textContent));
+    old?.remove();
+  }
+  for (const name of ['renderAll', 'renderGuitarArea']) {
+    const orig = window[name];
+    window[name] = (...args) => { orig(...args); metrics(); };
+  }
+  if (localStorage.getItem(STORAGE_KEY + '-before-stage3'))
+    $('btnUndoRestore').after(button(L('移行前のデータを表示', 'Show pre-migration data'), () => { $('jsonTextArea').value = localStorage.getItem(STORAGE_KEY + '-before-stage3'); }));
+  renderAll();
+}
 </script>
 </body>
 </html>
