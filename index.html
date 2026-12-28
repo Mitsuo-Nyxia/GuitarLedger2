@@ -308,6 +308,8 @@
   .pie { width:150px; height:150px; flex:none; }
   .pie text { font-size:8px; font-weight:700; fill:#15191e; text-anchor:middle; dominant-baseline:central; }
   .legend { flex:1; min-width:120px; font-size:13px; }
+  .all-title { margin-top:20px; padding-top:14px; border-top:1px solid var(--line); }
+  .legend-time { display:block; font-size:11px; color:var(--sub); }
   .legend div { display:flex; align-items:center; margin:6px 0; overflow-wrap:anywhere; }
   .hrow { margin:10px 0; } .hrow b, .hrow span { display:block; } .hrow i { display:block; height:8px; border-radius:4px; margin:4px 0; }
   .stat-title { flex:1; text-align:center; } .stat-total { font-size:20px; font-weight:700; margin:6px 0; }
@@ -1553,6 +1555,20 @@ function donut(rows, total) {
   svg.append(...labels);
   return svg;
 }
+// 円グラフと色つき一覧（key: 'ms' は選んだ期間、'all' は全期間）
+function shareBlock(rows, key, total) {
+  const share = el('div', '', 'share'), legend = el('div', '', 'legend');
+  [...rows].sort((a, b) => b[key] - a[key]).forEach(r => {
+    const line = el('div'), text = el('span', `${r.name} ${pctLabel(r[key] / total)}`);
+    if (key === 'all') text.append(el('span', fmt(r.all), 'legend-time'));
+    line.append(dot(r.color), text);
+    legend.append(line);
+  });
+  const pie = donut(rows.map(r => ({ color: r.color, ms: r[key] })), total);
+  if (key === 'all') pie.setAttribute('aria-label', L('全期間のギター別の使用割合', 'All-time share by guitar'));
+  share.append(pie, legend);
+  return share;
+}
 function renderStats() {
   let card = $('statCard');
   if (!card) { card = el('section', '', 'card'); card.id = 'statCard'; $('homeList').after(card); }
@@ -1615,16 +1631,12 @@ function renderStats() {
     el('div', L('推移（最大 ', 'Trend (max ') + fmt(Math.max(...values)) + L('）', ')'), 'stock-brand'), trend);
   card.append(detail);
   if (total > 0) {
-    const share = el('div', '', 'share'), legend = el('div', '', 'legend');
-    [...rows].sort((a, b) => b.ms - a.ms).forEach(r => {
-      const line = el('div');
-      line.append(dot(r.color), `${r.name} ${pctLabel(r.ms / total)}`);
-      legend.append(line);
-    });
-    share.append(donut(rows, total), legend);
-    card.append(share);
+    card.append(shareBlock(rows, 'ms', total));
   } else card.append(el('div', L('この期間の演奏記録はありません', 'No sessions in this period'), 'stock-brand'));
 
+  const allTotal = rows.reduce((n, r) => n + r.all, 0);
+  if (allTotal > 0) card.append(el('div', L('記録開始から（全期間）', 'All time'), 'section-title all-title'),
+    el('div', L('合計 ', 'Total ') + fmt(allTotal), 'stat-total'), shareBlock(rows, 'all', allTotal));
   const top = Math.max(...rows.map(r => r.ms), 1);
   [...rows].sort((a, b) => b.ms - a.ms || b.all - a.all).forEach(r => {
     const box = el('div', '', 'hrow'), bar = el('i');
