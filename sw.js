@@ -1,4 +1,4 @@
-const CACHE_NAME = 'guitar-log-ii-v5';
+const CACHE_NAME = 'guitar-log-ii-v6';
 const ASSETS = ['./index.html', './manifest.webmanifest', './icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))));
@@ -17,13 +17,13 @@ self.addEventListener('fetch', e => {
     e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(async res => {
       if (!res.ok) return (await caches.match('./index.html')) || res;
       const copy = res.clone();
-      caches.open(CACHE_NAME).then(c => c.put('./index.html', copy));
+      await caches.open(CACHE_NAME).then(c => c.put('./index.html', copy)).catch(() => {});
       return res;
     }).catch(() => caches.match('./index.html')));
     return;
   }
-  e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
-    if (res.ok) { const copy = res.clone(); caches.open(CACHE_NAME).then(c => c.put(e.request, copy)); }
+  e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(async res => {
+    if (res.ok) { const copy = res.clone(); await caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {}); }
     return res;
   })));
 });

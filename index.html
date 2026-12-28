@@ -549,6 +549,7 @@ const $ = (id) => document.getElementById(id);
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 function toast(msg) {
+  if (muteToast) return;
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('show');
@@ -615,7 +616,7 @@ function normalizeData(raw) {
   return { guitars, stocks, selectedGuitarId, products, scale, sessions, trackStart: raw.trackStart || '' };
 }
 
-let loadFailed = false, brokenRaw = null;
+let loadFailed = false, brokenRaw = null, lastSaved = null, muteToast = false;
 function tx(ja, en) { let l; try { l = localStorage.getItem('guitar-ledger-lang'); } catch (e) {} return l === 'en' ? en : ja; }
 function keepCopy(raw) { try { localStorage.setItem(STORAGE_KEY + '-broken', raw); } catch (e) {} }
 // 不正な項目を一覧にする（空なら正常）
@@ -644,8 +645,23 @@ function problems(d) {
   });
   if (!idOk(d.selectedGuitarId)) bad(tx('IDの形式が不正です', 'Invalid ID'));
   if (!arr(d.guitars).every(g => typeof g.name === 'string' && g.name.trim())) bad(tx('ギター名がありません', 'Missing guitar name'));
-  if (!logs.every(l => /^(\d{4}[-/]\d\d[-/]\d\d)?$/.test(l.date || '') && /^(\d\d:\d\d)?$/.test(l.time || ''))) bad(tx('日付か時刻の形式が不正です', 'Invalid date or time'));
-  if (!arr(d.stocks).every(x => Number.isInteger(Number(x.qty ?? x.sets)))) bad(tx('在庫数が整数ではありません', 'Stock must be an integer'));
+  if (![arr(d.guitars), logs, arr(d.stocks), arr(d.products), arr(d.sessions)].every(list => list.every(x => typeof x.id === 'string' && x.id))) bad(tx('必須のIDがありません', 'Missing ID'));
+  if (!arr(d.sessions).every(x => x.guitarId)) bad(tx('演奏記録のギターIDがありません', 'Session without guitar ID'));
+  const known = new Set(arr(d.products).map(x => x.id)), found = v => v == null || known.has(v);
+  if (!arr(d.stocks).every(x => found(x.productId)) || !logs.every(l => !l.stockUse || found(l.stockUse.productId))) bad(tx('存在しない商品IDを参照しています', 'Unknown product ID'));
+  if (!logs.every(l => !l.stockUse || (typeof l.stockUse.stockId === 'string' && Number.isInteger(l.stockUse.qty) && l.stockUse.qty > 0))) bad(tx('在庫の使用履歴が不正です', 'Invalid stock usage'));
+  const realDate = v => {
+    if (!v) return true;
+    const m = /^(\d{4})([-/])(\d\d)\2(\d\d)$/.exec(v);
+    if (!m) return false;
+    const t = new Date(Date.UTC(+m[1], m[3] - 1, +m[4]));
+    return t.getUTCMonth() === m[3] - 1 && t.getUTCDate() === +m[4];
+  };
+  if (!logs.every(l => realDate(l.date) && /^(([01]\d|2[0-3]):[0-5]\d)?$/.test(l.time || ''))) bad(tx('日付か時刻が不正です', 'Invalid date or time'));
+  // 交換目安：空欄・null・0以上の数値だけを許可（文字列は不可）
+  const guide = v => v === undefined || v === null || v === '' || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  if (![...arr(d.products), ...logs.map(l => l.product).filter(obj)].every(p => guide(p.days) && guide(p.hours))) bad(tx('交換目安の日数か時間が数値ではありません', 'Replacement guide must be numeric'));
+  if (!arr(d.stocks).every(x => { const q = Number(x.qty ?? x.sets); return Number.isInteger(q) && q >= 0; })) bad(tx('在庫数は0以上の整数が必要です', 'Stock must be a non-negative integer'));
   return out;
 }
 const listText = a => a.slice(0, 6).join('\n') + (a.length > 6 ? tx(`\nほか${a.length - 6}件`, `\n+${a.length - 6} more`) : '');
@@ -665,6 +681,7 @@ function load() {
     found = problems(data);
     if (found.length) throw new Error('invalid');
     state = normalizeData(data);
+    lastSaved = raw;
   } catch (e) {
     loadFailed = true;
     brokenRaw = raw;
@@ -694,12 +711,15 @@ function sanitize(raw) {
 function save() {
   if (loadFailed) { toast('読み込みに失敗しているため保存していません'); return; }
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const text = JSON.stringify(state);
+    localStorage.setItem(STORAGE_KEY, text);
+    lastSaved = text;
     return true;
   } catch (e) {
-    // 画面を保存済みの内容に戻す
-    try { state = normalizeData(JSON.parse(localStorage.getItem(STORAGE_KEY))); } catch (e2) {}
-    setTimeout(() => { renderAll(); toast('保存できませんでした。変更は取り消しました'); }, 0);
+    // 最後に保存できた内容（メモリ上の控え）に戻す
+    state = normalizeData(lastSaved ? JSON.parse(lastSaved) : { guitars: [], stocks: [] });
+    muteToast = true;
+    setTimeout(() => { muteToast = false; renderAll(); toast('保存できませんでした。変更は取り消しました'); }, 0);
     return false;
   }
 }
@@ -737,7 +757,7 @@ function renderStocks() {
         <div class="stock-gauge">${escapeHtml(sortKey(s)[0] || '—')}</div>
         <div class="stock-brand">${escapeHtml(sortKey(s)[1] || '—')}</div>
         <div class="stock-brand">${escapeHtml(sortKey(s)[2])}</div>
-        <button class="small" onclick="editProduct('${s.id}')">${productOf(s) ? `目安 ${productOf(s).days || '—'}日/${productOf(s).hours || '—'}h` : '商品設定（未確認）'}</button>
+        <button class="small" onclick="editProduct('${s.id}')">${productOf(s) ? `目安 ${escapeHtml(String((productOf(s).days ?? '') === '' ? '—' : productOf(s).days))}日/${escapeHtml(String((productOf(s).hours ?? '') === '' ? '—' : productOf(s).hours))}h` : '商品設定（未確認）'}</button>
         <button class="small" onclick="delStock('${s.id}')">削除</button>
       </div>
       <div class="stock-ctrl">
@@ -859,7 +879,7 @@ function renderGuitarList() {
       <b>${escapeHtml(g.code ? g.code + ' : ' : '')}${escapeHtml(g.name)}</b>
       <span>弦: ${escapeHtml(str ? str.strings || '未記入' : '記録なし')}</span>
       ${days === null ? '' : `<span>交換から${days}日</span>`}
-      ${(() => { const t = norm(str?.strings), p = str?.product ? state.products.find(x => x.id === str.product.id) || str.product : state.products.find(x => t.includes(norm(x.name)) && t.includes(norm(x.gauge))); return p ? `<span>目安 ${p.hours || '—'}時間（参考 ${p.days || '—'}日${p.days && days >= p.days ? '・長期経過' : ''}）</span>` : ''; })()}
+      ${(() => { const t = norm(str?.strings), p = str?.product ? state.products.find(x => x.id === str.product.id) || str.product : state.products.find(x => t.includes(norm(x.name)) && t.includes(norm(x.gauge))); return p ? `<span>目安 ${escapeHtml(String((p.hours ?? '') === '' ? '—' : p.hours))}時間（参考 ${escapeHtml(String((p.days ?? '') === '' ? '—' : p.days))}日${p.days && days >= p.days ? '・長期経過' : ''}）</span>` : ''; })()}
       ${clean ? `<span>最後のクリーニング ${clean.date.replace(/-/g, '/')}（${escapeHtml(clean.cleaning)}）</span>` : ''}
     </button>`;
   }).join('');
@@ -1006,7 +1026,7 @@ window.openEditLog = (id) => {
 };
 
 const stringLogs = g => g.logs.filter(l => l.category === 'string' && l.date).reverse()
-  .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+  .sort((a, b) => (b.date.replace(/\//g, '-') + (b.time || '')).localeCompare(a.date.replace(/\//g, '-') + (a.time || '')));
 function askStock(title, msg, hasReturn, cb) {
   askConfirm(title, msg, () => cb(hasReturn && $('cReturn').checked));
   if (hasReturn) { $('cReturn').checked = true; $('cReturnWrap').style.display = 'block'; }
@@ -1027,18 +1047,20 @@ $('btnSaveLog').onclick = () => {
   snapshot(entry, old);
   const picked = state.stocks.find(x => x.id === $('lStock').value);
   const use = old?.stockUse;
-  const changed = !old || old.category !== entry.category || old.strings !== entry.strings || (use && picked && picked.id !== use.stockId);
-  // 新規、または在庫を使った記録で弦を変えた場合だけ在庫を動かす
-  const moves = changed && (!old || use);
-  const take = moves && entry.category === 'string' && picked && $('lDecStock').checked ? picked : null;
-  const back = moves && use ? state.stocks.find(x => x.id === use.stockId && (x.productId || null) === use.productId) : null;
+  const sel = $('lStock').value;
+  // 在庫が動くのは、新規か、在庫を使った記録で選択やカテゴリを変えた場合だけ
+  const changed = !old || (use && (old.category !== entry.category || sel !== use.stockId));
+  const back = changed && use ? state.stocks.find(x => x.id === use.stockId && (x.productId || null) === use.productId) : null;
+  const take = changed && entry.category === 'string' && picked && $('lDecStock').checked ? picked : null;
   const commitLog = giveBack => {
-    if (giveBack && back) back.qty += use.qty;
-    if (moves) delete entry.stockUse;
     let short = false;
-    if (take) {
-      if (take.qty > 0) { take.qty -= 1; entry.stockUse = { stockId: take.id, productId: take.productId || null, qty: 1 }; }
-      else short = true;
+    // 編集では、元の在庫を返却する場合だけ在庫を入れ替える（二重消費を防ぐ）
+    if (!old || giveBack) {
+      if (giveBack) { back.qty += use.qty; delete entry.stockUse; }
+      if (take) {
+        if (take.qty > 0) { take.qty -= 1; entry.stockUse = { stockId: take.id, productId: take.productId || null, qty: 1 }; }
+        else short = true;
+      }
     }
     if (old) g.logs[g.logs.indexOf(old)] = entry; else g.logs.push(entry);
     const ok = save();
@@ -1046,11 +1068,19 @@ $('btnSaveLog').onclick = () => {
     renderAll();
     if (ok) toast(short ? tx('在庫が0のため減らさずに保存しました', 'Saved. Stock is 0') : tx('保存しました', 'Saved'));
   };
-  if (!(moves && use)) return commitLog(false);
-  const lines = [back ? `${back.brand} ${back.gauge}: ${back.qty} → ${back.qty + use.qty}` + tx('（返却）', ' (return)') : tx('元の在庫がないか内容が変わったため、返却できません', 'Original stock is gone or changed: not returned')];
-  if (take) lines.push(`${take.brand} ${take.gauge}: ${take.qty} → ${Math.max(0, take.qty + (take === back ? use.qty : 0) - 1)}` + tx('（使用。返却する場合）', ' (use, if returned)'));
+  if (!(changed && use)) return commitLog(false);
   closeModal('logModal');
-  askStock(tx('在庫の変更', 'Stock change'), lines.join('\n'), !!back, commitLog);
+  const used = state.products.find(p => p.id === use.productId);
+  const usedName = used ? [used.maker, used.name, used.gauge].filter(Boolean).join(' ') : '';
+  if (!back) return askConfirm(tx('在庫は変わりません', 'Stock unchanged'), tx(`${usedName ? `記録時に使った在庫の商品「${usedName}」を、現在の在庫で確認できません。削除されたか内容が変わったため返却できません。` : '元の在庫情報を確認できません。そのため返却できません。'}\n記録は「${entry.strings || '弦の記入なし'}」で保存します。在庫の使用履歴はそのまま残し、どの在庫の数も変わりません。必要な場合は在庫の＋−で調整してください。`, `${usedName ? `The original stock (${usedName}) cannot be found, so it cannot be returned.` : 'Original stock information is unavailable, so it cannot be returned.'} The record is saved as \"${entry.strings}\". Usage history is kept and no stock counts change. Adjust with +/- if needed.`), () => commitLog(false));
+  const after = take ? take.qty + (take === back ? use.qty : 0) : 0;
+  const lines = [tx('返却する場合：', 'If returned:'), `${back.brand} ${back.gauge}: ${back.qty} → ${back.qty + use.qty}`];
+  if (take) lines.push(after > 0 ? `${take.brand} ${take.gauge}: ${after} → ${after - 1}` : `${take.brand} ${take.gauge}: ` + tx('在庫0のため減らしません', 'no stock'));
+  const a = `${back.brand} ${back.gauge}`, b = entry.strings || tx('弦の記入なし', 'no strings');
+  lines.push(a === b
+    ? tx(`返却しない場合：在庫の使用履歴は「${a}」のまま維持されます。在庫の数は変わりません。`, `If not returned: usage history stays "${a}". No stock counts change.`)
+    : tx(`返却しない場合：記録は「${b}」になりますが、在庫の使用履歴は「${a}」のまま維持されます。「${b}」の在庫は減りません。`, `If not returned: the record shows "${b}", but usage history stays "${a}". Stock of "${b}" is not reduced.`));
+  askStock(tx('在庫の変更', 'Stock change'), lines.join('\n'), true, commitLog);
 };
 
 window.deleteLog = (id) => {
@@ -1061,7 +1091,7 @@ window.deleteLog = (id) => {
   const back = use ? state.stocks.find(x => x.id === use.stockId && (x.productId || null) === use.productId) : null;
   let msg = tx('このメンテナンス記録を削除しますか？', 'Delete this record?');
   if (back) msg += `\n${back.brand} ${back.gauge}: ${back.qty} → ${back.qty + use.qty}`;
-  else if (use) msg += tx('\n元の在庫がないか内容が変わったため、返却できません', '\nStock cannot be returned');
+  else if (use) msg += tx('\n使った在庫が削除されたか内容が変わったため、返却できません。削除すると使用履歴も消え、在庫の数は変わりません。', '\nThe stock used is gone or changed and cannot be returned. Deleting also removes the usage history; no stock counts change.');
   askStock(tx('記録を削除', 'Delete record'), msg, !!back, giveBack => {
     if (giveBack) back.qty += use.qty;
     g.logs = g.logs.filter(x => x !== log);
@@ -1115,7 +1145,7 @@ window.delStock = id => {
   askConfirm('弦を削除', `${st.brand} ${st.gauge} を在庫一覧から削除しますか？交換履歴は残ります。`, () => {
     state.stocks = state.stocks.filter(x => x !== st);
     // 履歴が参照していない商品情報は一緒に消す
-    const used = state.guitars.some(g => g.logs.some(l => l.product?.id === st.productId))
+    const used = state.guitars.some(g => g.logs.some(l => l.product?.id === st.productId || l.stockUse?.productId === st.productId))
       || state.stocks.some(x => x.productId === st.productId);
     if (!used) state.products = state.products.filter(x => x.id !== st.productId);
     save();
@@ -1265,6 +1295,7 @@ function applyData(next) {
     return false;
   }
   state = next;
+  lastSaved = JSON.stringify(next);
   loadFailed = false;
   brokenRaw = null;
   view = 'home';
@@ -1354,6 +1385,7 @@ function stats(g) {
 }
 const skipText = st => `${st.skipped.length}${L('件・', ' / ')}${fmt(st.skipped.reduce((n, s) => n + playMs(s, st.c.at) - playMs(s, st.c.from), 0))}（${st.c.l.date}）`;
 function guideText({ p, str }) {
+  if (p?.hours === 0) return L('目安0時間', 'Guide 0h');
   if (!p?.hours) return L('目安時間：未設定', 'No hour guide set');
   const rest = p.hours * HOUR - str;
   return rest > 0 ? L(`目安${p.hours}時間まで あと${fmt(rest)}`, `${fmt(rest)} left of ${p.hours}h`) : L(`交換目安（${p.hours}時間）に到達`, `Reached ${p.hours}h: replace`);
@@ -1400,9 +1432,11 @@ function editSession(s) {
     const kept = (s.pauses || []).map(x => ({ p: x.p, r: x.r ?? to }));
     if (keep && kept.some(x => x.p < from || x.r > to)) return toast(L('休憩が開始～終了の外になります。時刻か休憩を見直してください', 'A break falls outside the session'));
     const apply = pauses => { Object.assign(s, { start: from, end: to, pauses }); commit(); };
+    const moved = off ? [{ p: to - off, r: to }] : [];
+    const clash = findClash({ start: from, end: to, pauses: keep ? kept : moved }, s.id);
+    if (clash) return toast(clashText(clash));
     closeModal('seModal');
     if (keep) return apply(kept);
-    const moved = off ? [{ p: to - off, r: to }] : [];
     if (!kept.length) return apply(moved);
     askConfirm(L('休憩の変更', 'Change break'), L('一時停止の位置は失われ、終了直前の1区間になります。', 'Pause positions will be lost.'), () => apply(moved));
   }, 'primary'));
@@ -1438,7 +1472,7 @@ function renderPlay() {
     list.append(el('summary', L('演奏記録', 'Sessions') + ` (${st.mine.filter(s => s.end).length})`));
     st.mine.filter(s => s.end).sort((x, y) => y.start - x.start).forEach(s => {
       const row = el('div', '', 'serow');
-      row.append(el('span', `${new Date(s.start).toLocaleString('sv-SE').slice(0, 16)}　${fmt(playMs(s))}${st.skipped.includes(s) ? L('（弦の時間に未算入）', ' (not in string time)') : ''}`),
+      row.append(el('span', `${s.source === 'manual' ? L('［手入力］', '[manual] ') : ''}${new Date(s.start).toLocaleString('sv-SE').slice(0, 16)}　${fmt(playMs(s))}${st.skipped.includes(s) ? L('（弦の時間に未算入）', ' (not in string time)') : ''}`),
         button(L('修正', 'Edit'), () => editSession(s)),
         button(L('削除', 'Delete'), () => askConfirm(L('演奏記録を削除', 'Delete session'), L('この記録を削除しますか？', 'Delete this session?'), () => { state.sessions = sessions().filter(x => x !== s); commit(); })));
       list.append(row);
@@ -1535,7 +1569,10 @@ renderStats();
     if (id === 'logModal') {
       const old = currentGuitar()?.logs.find(x => x.id === editingLogId);
       $('lStock').replaceChildren(new Option(tx('在庫を使わない（手入力）', 'Not from stock'), ''), ...state.stocks.map(x => new Option(`${x.brand} ${x.gauge}（${x.qty}）`, x.id)));
-      $('lStock').value = old?.stockUse?.stockId || '';
+      const use = old?.stockUse;
+      if (use && !state.stocks.some(x => x.id === use.stockId)) $('lStock').append(new Option(tx('元の在庫（削除済み）', 'Original stock (deleted)'), use.stockId));
+      $('lStock').value = use?.stockId || '';
+      $('lDecStock').checked = true;
     }
     open(id);
   };
@@ -1543,7 +1580,89 @@ renderStats();
     const x = state.stocks.find(y => y.id === $('lStock').value);
     if (x) { $('lStrings').value = `${x.brand} ${x.gauge}`; $('lDecStock').checked = true; }
   };
+  $('lStrings').addEventListener('input', () => { $('lStock').value = ''; });
   $('lDate').addEventListener('change', () => { if (!editingLogId && $('lDate').value !== new Date().toLocaleDateString('sv-SE')) $('lTime').value = ''; });
+}
+</script>
+<script>
+// 手入力できる最古の日付。実機テスト中は12/01、最終版では 2027-01-01 に戻す
+const MANUAL_MIN = '2026-12-01';
+// 一時停止を除いた、実際に弾いていた区間
+function playSpans(s, now) {
+  let at = s.start;
+  const end = s.end ?? now, out = [];
+  [...(s.pauses || [])].sort((a, b) => a.p - b.p).forEach(x => {
+    if (x.p > at) out.push([at, Math.min(x.p, end)]);
+    at = Math.max(at, x.r ?? end);
+  });
+  if (end > at) out.push([at, end]);
+  return out;
+}
+// 重なりが1分以上ある別の記録（全ギター対象）
+function findClash(cand, selfId, now = Date.now()) {
+  const mine = playSpans(cand, now);
+  return sessions().find(o => o.id !== selfId && state.guitars.some(g => g.id === o.guitarId)
+    && playSpans(o, now).reduce((n, [a, b]) => n + mine.reduce((m, [c, d]) => m + Math.max(0, Math.min(b, d) - Math.max(a, c)), 0), 0) >= 60000);
+}
+function clashText(o) {
+  const t = ms => new Date(ms).toLocaleString('sv-SE').slice(0, 16);
+  const g = state.guitars.find(x => x.id === o.guitarId);
+  return L(`別の演奏記録と時間が重なります：${g.name} ${t(o.start)}～${o.end ? t(o.end) : '計測中'}`, `Overlaps: ${g.name} ${t(o.start)} - ${o.end ? t(o.end) : 'running'}`);
+}
+function checkManual(from, to, selfId, now = Date.now()) {
+  if (!(to > from)) return L('終了は開始より後にしてください', 'End must be after start');
+  if (to > now) return L('未来の日時は登録できません', 'Future date/time');
+  if (from < new Date(MANUAL_MIN + 'T00:00').getTime()) return L(`手入力できるのは${MANUAL_MIN.replace(/-/g, '/')}以降です`, `Manual entry starts ${MANUAL_MIN}`);
+  const clash = findClash({ start: from, end: to, pauses: [] }, selfId, now);
+  return clash ? clashText(clash) : null;
+}
+function manualModal(guitarId, s) {
+  let m = $('mnModal');
+  if (!m) { m = el('div', '', 'modal-backdrop'); m.id = 'mnModal'; document.body.append(m); }
+  const box = el('div', '', 'modal'), msg = el('div', '', 'stock-brand'), sum = el('div', '');
+  const field = (label, value) => {
+    const i = el('input'); i.type = 'datetime-local'; i.min = MANUAL_MIN + 'T00:00'; i.value = value;
+    box.append(el('label', label, 'field'), i); return i;
+  };
+  box.append(el('h2', s ? L('手入力の記録を修正', 'Edit manual session') : L('演奏記録を手入力', 'Add session')),
+    el('div', state.guitars.find(g => g.id === guitarId).name));
+  const a = field(L('開始', 'Start'), s ? local(s.start) : ''), b = field(L('終了', 'End'), s ? local(s.end) : '');
+  const times = () => [new Date(a.value).getTime(), new Date(b.value).getTime()];
+  a.oninput = b.oninput = () => { const [f, t] = times(); sum.textContent = t > f ? L('演奏時間：', 'Duration: ') + fmt(t - f) : ''; msg.textContent = ''; };
+  a.oninput();
+  const row = el('div', '', 'modal-actions');
+  row.append(button(L('キャンセル', 'Cancel'), () => closeModal('mnModal'), ''), button(L('保存', 'Save'), () => {
+    const [from, to] = times(), error = checkManual(from, to, s?.id);
+    if (error) { msg.textContent = error; return; }
+    const write = () => {
+      // 保存直前にもう一度確認する
+      const again = checkManual(from, to, s?.id);
+      if (again) return toast(again);
+      const target = s && sessions().find(x => x.id === s.id);
+      if (target) Object.assign(target, { start: from, end: to });
+      else sessions().push({ id: uid(), guitarId, start: from, end: to, pauses: [], source: 'manual' });
+      commit();
+    };
+    closeModal('mnModal');
+    if (to - from <= 6 * HOUR) return write();
+    askConfirm(L('6時間を超えています', 'Over 6 hours'), L(`演奏時間 ${fmt(to - from)} で保存しますか？`, `Save ${fmt(to - from)}?`), write);
+  }, 'primary'));
+  box.append(el('div', L(`※休憩をはさんだ場合は2件に分けてください。${MANUAL_MIN.replace(/-/g, '/')}以降を登録できます。`, 'Enter breaks as separate sessions.'), 'stock-brand'), sum, msg, row);
+  m.replaceChildren(box);
+  openModal('mnModal');
+}
+{
+  const timerEdit = window.editSession;
+  window.editSession = s => s.source === 'manual' ? manualModal(s.guitarId, s) : timerEdit(s);
+  const addButton = () => {
+    const card = $('playCard'), g = currentGuitar();
+    if (card && g) card.append(button(L('＋ 手入力で追加', '+ Add manually'), () => manualModal(g.id)));
+  };
+  for (const name of ['renderAll', 'renderGuitarArea']) {
+    const orig = window[name];
+    window[name] = (...args) => { orig(...args); addButton(); };
+  }
+  addButton();
 }
 </script>
 <script>
