@@ -1051,11 +1051,13 @@ $('btnSaveLog').onclick = () => {
   // 在庫が動くのは、新規か、在庫を使った記録で選択やカテゴリを変えた場合だけ
   const changed = !old || (use && (old.category !== entry.category || sel !== use.stockId));
   const back = changed && use ? state.stocks.find(x => x.id === use.stockId && (x.productId || null) === use.productId) : null;
-  const take = changed && entry.category === 'string' && picked && $('lDecStock').checked ? picked : null;
+  // 在庫未使用の記録で、利用者が在庫を選んだ場合
+  const adopt = !!(old && !use && picked && entry.category === 'string');
+  const take = (changed || adopt) && entry.category === 'string' && picked && $('lDecStock').checked ? picked : null;
   const commitLog = giveBack => {
     let short = false;
     // 編集では、元の在庫を返却する場合だけ在庫を入れ替える（二重消費を防ぐ）
-    if (!old || giveBack) {
+    if (!old || giveBack || adopt) {
       if (giveBack) { back.qty += use.qty; delete entry.stockUse; }
       if (take) {
         if (take.qty > 0) { take.qty -= 1; entry.stockUse = { stockId: take.id, productId: take.productId || null, qty: 1 }; }
@@ -1066,8 +1068,12 @@ $('btnSaveLog').onclick = () => {
     const ok = save();
     closeModal('logModal');
     renderAll();
-    if (ok) toast(short ? tx('在庫が0のため減らさずに保存しました', 'Saved. Stock is 0') : tx('保存しました', 'Saved'));
+    if (ok) toast(short ? tx('在庫が0のため減らさずに保存しました', 'Saved. Stock is 0') : adopt && !take ? tx('在庫は減らさず、紐付けもせずに保存しました', 'Saved without using stock') : tx('保存しました', 'Saved'));
   };
+  if (adopt && take && take.qty > 0) {
+    closeModal('logModal');
+    return askConfirm(tx('在庫を使用', 'Use stock'), tx(`${take.brand} ${take.gauge}：${take.qty} → ${take.qty - 1}\n在庫を1減らして保存しますか？`, `${take.brand} ${take.gauge}: ${take.qty} -> ${take.qty - 1}\nUse 1 set and save?`), () => commitLog(false));
+  }
   if (!(changed && use)) return commitLog(false);
   closeModal('logModal');
   const used = state.products.find(p => p.id === use.productId);
