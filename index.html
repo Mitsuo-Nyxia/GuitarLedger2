@@ -294,11 +294,21 @@
   .playbtns, .serow { display:flex; gap:8px; margin:8px 0; flex-wrap:wrap; align-items:center; }
   .playbtns button { flex:1; min-height:48px; }
   .serow span { flex:1; font-size:13px; }
-  .trend { display:flex; align-items:flex-end; gap:2px; margin:6px 0 12px; }
-  .trend div { flex:1; min-width:0; height:120px; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; }
-  .trend i { display:block; width:100%; max-height:100px; background:var(--gold); border-radius:3px 3px 0 0; }
-  .trend small { font-size:10px; height:14px; white-space:nowrap; color:var(--sub); }
-  .pie { width:140px; height:140px; border-radius:50%; margin:8px auto 12px; }
+  .trend { display:flex; align-items:flex-end; gap:2px; margin:6px 0 8px; }
+  .trend button { flex:1; min-width:0; min-height:0; height:150px; margin:0; padding:0; border:0; border-radius:4px; background:none; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; }
+  .trend button:hover, .trend button.sel { background:var(--panel-2); }
+  .trend b { font-size:11px; font-weight:400; white-space:nowrap; margin-bottom:2px; color:var(--text); }
+  .trend.year b { font-size:9px; }
+  .trend .stack { display:flex; flex-direction:column-reverse; width:100%; max-width:36px; border-radius:3px 3px 0 0; overflow:hidden; }
+  .trend .stack i { display:block; flex:none; }
+  .trend small { font-size:10px; line-height:14px; height:16px; margin-top:4px; white-space:nowrap; color:var(--sub); }
+  .daybox { background:var(--panel-2); border-radius:8px; padding:8px 12px; margin:0 0 12px; font-size:13px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; flex:none; }
+  .share { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:12px; margin:8px 0 14px; }
+  .pie { width:150px; height:150px; flex:none; }
+  .pie text { font-size:8px; font-weight:700; fill:#15191e; text-anchor:middle; dominant-baseline:central; }
+  .legend { flex:1; min-width:120px; font-size:13px; }
+  .legend div { display:flex; align-items:center; margin:6px 0; overflow-wrap:anywhere; }
   .hrow { margin:10px 0; } .hrow b, .hrow span { display:block; } .hrow i { display:block; height:8px; border-radius:4px; margin:4px 0; }
   .stat-title { flex:1; text-align:center; } .stat-total { font-size:20px; font-weight:700; margin:6px 0; }
 </style>
@@ -1503,7 +1513,8 @@ setInterval(() => { const a = activeSe(), t = document.querySelector('#playBar .
 renderAll();
 </script>
 <script>
-let statMode = 'week', statBack = 0;
+let statMode = 'week', statBack = 0, statPick = null;
+const PIE_LABEL_MIN = 0.08; // 円の上に％を書く下限
 const COLORS = ['#d4af37', '#5aa9e6', '#e8705f', '#6cc08b', '#b48ce0', '#e59f45', '#58c4c4', '#c9c9c9'];
 // 期間内の区切り（週間・月間は日ごと、年間は月ごと）
 function buckets(mode, back, today = new Date()) {
@@ -1514,9 +1525,34 @@ function buckets(mode, back, today = new Date()) {
     return Array.from({ length: n }, (_, i) => ({ from: +new Date(y, m - back, i + 1), to: +new Date(y, m - back, i + 2), label: i % 5 ? '' : String(i + 1) }));
   }
   const mon = d - (today.getDay() + 6) % 7 - back * 7;
-  return Array.from({ length: 7 }, (_, i) => ({ from: +new Date(y, m, mon + i), to: +new Date(y, m, mon + i + 1), label: new Date(y, m, mon + i).getDate() + '' }));
+  return Array.from({ length: 7 }, (_, i) => ({ from: +new Date(y, m, mon + i), to: +new Date(y, m, mon + i + 1), label: L('月火水木金土日', 'MTWTFSS')[i] }));
 }
 const between = (se, from, to) => playMs(se, from) - playMs(se, to);
+const hoursLabel = ms => { const h = ms / 3600000; return h < 0.05 ? '<0.1h' : `${h < 10 ? Math.round(h * 10) / 10 : Math.round(h)}h`; };
+const pctLabel = x => x > 0 && x < 0.005 ? L('1%未満', '<1%') : `${Math.round(x * 100)}%`;
+const dot = color => { const i = el('i', '', 'dot'); i.style.background = color; return i; };
+function donut(rows, total) {
+  const make = (tag, attrs) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v)); return n; };
+  const svg = make('svg', { viewBox: '0 0 100 100', class: 'pie', role: 'img', 'aria-label': L('ギター別の使用割合', 'Share by guitar') });
+  const labels = [];
+  let at = 0;
+  rows.filter(r => r.ms).forEach(r => {
+    const part = r.ms / total;
+    const pt = x => `${50 + 35 * Math.sin(x * 2 * Math.PI)} ${50 - 35 * Math.cos(x * 2 * Math.PI)}`;
+    const arc = part > 0.9999 ? make('circle', { cx: 50, cy: 50, r: 35 }) : make('path', { d: `M ${pt(at)} A 35 35 0 ${part > 0.5 ? 1 : 0} 1 ${pt(at + part)}` });
+    Object.entries({ fill: 'none', stroke: r.color, 'stroke-width': 30 }).forEach(([k, v]) => arc.setAttribute(k, v));
+    svg.append(arc);
+    if (part >= PIE_LABEL_MIN) {
+      const angle = (at + part / 2) * 2 * Math.PI;
+      const t = make('text', { x: 50 + 35 * Math.sin(angle), y: 50 - 35 * Math.cos(angle) });
+      t.textContent = pctLabel(part);
+      labels.push(t);
+    }
+    at += part;
+  });
+  svg.append(...labels);
+  return svg;
+}
 function renderStats() {
   let card = $('statCard');
   if (!card) { card = el('section', '', 'card'); card.id = 'statCard'; $('homeList').after(card); }
@@ -1530,30 +1566,65 @@ function renderStats() {
   const all = rows.flatMap(r => r.mine), total = rows.reduce((n, r) => n + r.ms, 0);
   const tabs = el('div', '', 'playbtns');
   [['week', L('週間', 'Week')], ['month', L('月間', 'Month')], ['year', L('年間', 'Year')]].forEach(([k, t]) =>
-    tabs.append(button(t, () => { statMode = k; statBack = 0; renderStats(); }, k === statMode ? 'small primary' : 'small')));
+    tabs.append(button(t, () => { statMode = k; statBack = 0; statPick = null; renderStats(); }, k === statMode ? 'small primary' : 'small')));
   const d = new Date(from), last = new Date(to - 1), md = x => `${x.getMonth() + 1}/${x.getDate()}`;
   const title = statMode === 'year' ? `${d.getFullYear()}` : statMode === 'month' ? `${d.getFullYear()}/${d.getMonth() + 1}` : `${d.getFullYear()}/${md(d)} – ${md(last)}`;
   const nav = el('div', '', 'playbtns');
-  const next = button('›', () => { statBack--; renderStats(); }); next.disabled = statBack === 0;
-  nav.append(button('‹', () => { statBack++; renderStats(); }), el('span', title, 'stat-title'), next);
-  const trend = el('div', '', 'trend'), values = bs.map(b => sum(all, b.from, b.to)), max = Math.max(...values, 1);
+  const next = button('›', () => { statBack--; statPick = null; renderStats(); }); next.disabled = statBack === 0;
+  nav.append(button('‹', () => { statBack++; statPick = null; renderStats(); }), el('span', title, 'stat-title'), next);
+  const trend = el('div', '', `trend ${statMode}`), values = bs.map(b => sum(all, b.from, b.to)), max = Math.max(...values, 1);
+  const dayName = t => {
+    const x = new Date(t);
+    return statMode === 'year' ? L(`${x.getMonth() + 1}月`, `${x.getFullYear()}/${x.getMonth() + 1}`) : `${md(x)}${L(`（${'日月火水木金土'[x.getDay()]}）`, '')}`;
+  };
   values.forEach((v, i) => {
-    const col = el('div'), bar = el('i');
-    bar.style.height = `${v / max * 100}%`;
-    col.title = `${new Date(bs[i].from).toLocaleDateString('sv-SE')} ${fmt(v)}`;
-    col.append(bar, el('small', bs[i].label));
+    const b = bs[i], col = el('button', '', statPick === b.from ? 'sel' : ''), stack = el('span', '', 'stack');
+    col.type = 'button';
+    col.setAttribute('aria-label', `${dayName(b.from)} ${fmt(v)}`);
+    col.setAttribute('aria-pressed', statPick === b.from);
+    col.onclick = () => { statPick = statPick === b.from ? null : b.from; renderStats(); };
+    rows.forEach(r => {
+      const ms = sum(r.mine, b.from, b.to);
+      if (!ms) return;
+      const seg = el('i');
+      seg.style.background = r.color;
+      seg.style.height = `${Math.max(1, ms / max * 100)}px`;
+      stack.append(seg);
+    });
+    if (v && statMode !== 'month') col.append(el('b', hoursLabel(v)));
+    col.append(stack, el('small', b.label));
     trend.append(col);
   });
+  const detail = el('div', '', 'daybox'), pick = bs.findIndex(b => b.from === statPick);
+  if (pick < 0) detail.append(el('div', L('棒をタップするとギター別の時間を表示します', 'Tap a bar for details'), 'stock-brand'));
+  else {
+    const b = bs[pick];
+    detail.append(el('div', `${dayName(b.from)}　${L('合計 ', 'Total ')}${fmt(values[pick])}`));
+    rows.forEach(r => {
+      const ms = sum(r.mine, b.from, b.to);
+      if (!ms) return;
+      const line = el('div');
+      line.append(dot(r.color), `${r.name} ${fmt(ms)}`);
+      detail.append(line);
+    });
+    if (!values[pick]) detail.append(el('div', L('演奏記録はありません', 'No sessions'), 'stock-brand'));
+  }
+
   card.replaceChildren(el('div', L('演奏時間の統計', 'Playing statistics'), 'section-title'), tabs, nav,
     el('div', L('合計 ', 'Total ') + fmt(total), 'stat-total'),
     el('div', L('推移（最大 ', 'Trend (max ') + fmt(Math.max(...values)) + L('）', ')'), 'stock-brand'), trend);
+  card.append(detail);
   if (total > 0) {
-    let at = 0;
-    const pie = el('div', '', 'pie');
-    pie.style.background = `conic-gradient(${rows.filter(r => r.ms).map(r => `${r.color} ${at / total * 100}% ${(at += r.ms) / total * 100}%`).join(',')})`;
-    pie.setAttribute('role', 'img'); pie.setAttribute('aria-label', L('ギター別の使用割合', 'Share by guitar'));
-    card.append(pie);
-  }
+    const share = el('div', '', 'share'), legend = el('div', '', 'legend');
+    [...rows].sort((a, b) => b.ms - a.ms).forEach(r => {
+      const line = el('div');
+      line.append(dot(r.color), `${r.name} ${pctLabel(r.ms / total)}`);
+      legend.append(line);
+    });
+    share.append(donut(rows, total), legend);
+    card.append(share);
+  } else card.append(el('div', L('この期間の演奏記録はありません', 'No sessions in this period'), 'stock-brand'));
+
   const top = Math.max(...rows.map(r => r.ms), 1);
   [...rows].sort((a, b) => b.ms - a.ms || b.all - a.all).forEach(r => {
     const box = el('div', '', 'hrow'), bar = el('i');
